@@ -243,6 +243,8 @@ function loop(){
   if((mouseDown || (isTouch && fireHeld) || gpFire) && isAuto() && !state.reloading && mags[activeWeapon]>0 && !isSprinting()){
     shoot();
   }
+  /* ---- controller aim assist (right-stick only) ---- */
+  if(typeof applyAimAssist === 'function') applyAimAssist(dt);
 
   /* ---- spawn queue ---- */
   if(spawnQueue.length>0 && zombies.length<20){
