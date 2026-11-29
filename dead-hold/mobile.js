@@ -418,8 +418,8 @@ function applyGamepad(dt){
       player.pitch -= ry * calib.lookSens;
       player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch));
     }
-    // Apply aim-assist pull (controller only, right-stick look)
-    if(typeof applyAimAssist === 'function' && _aimAssistActive){
+    // Apply aim-assist pull (controller only, ADS only)
+    if(typeof applyAimAssist === 'function' && _aimAssistActive && adsActive){
       player.yaw   += _aimAssistYaw;
       player.pitch += _aimAssistPitch;
       player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch));
@@ -480,8 +480,8 @@ function _aaFindTarget(){
     if(dot < coneCos) return;
     if(d < bestD){ bestD = d; best = {yaw: Math.atan2(_aaToZ.x, -_aaToZ.z), pitch: Math.asin(Math.max(-1, Math.min(1, _aaToZ.y))), dist: d}; }
   };
-  for(const z of zombies){ if(z.alive){ consider(z.group.position.x, z.group.position.y + 1.0, z.group.position.z); } }
-  if(state.boss && state.boss.alive){ consider(state.boss.group.position.x, state.boss.group.position.y + 1.0, state.boss.group.position.z); }
+  for(const z of zombies){ if(z.alive){ consider(z.group.position.x, z.group.position.y + 1.15, z.group.position.z); } }
+  if(state.boss && state.boss.alive){ consider(state.boss.group.position.x, state.boss.group.position.y + 1.9, state.boss.group.position.z); }
   return best;
 }
 
@@ -495,10 +495,9 @@ function applyAimAssist(dt){
   }
   const gp = gpFindPad();
   if(!gp) return;
-  // Only assist while the right stick is actually being moved (controller look).
-  const rx = gp.axes[2] || 0, ry = gp.axes[3] || 0;
-  const usingStick = Math.abs(rx) > GP_DEADZONE || Math.abs(ry) > GP_DEADZONE;
-  if(!usingStick || !calib.aimAssist || calib.aimAssistStrength <= 0){
+  // Aim assist ONLY while ADS is active (holding RMB / right-stick ADS).
+  // When NOT ADS, aim assist is completely OFF — no pull at all.
+  if(!adsActive || !calib.aimAssist || calib.aimAssistStrength <= 0){
     _aimAssistActive = false;
     _aimAssistYaw = 0; _aimAssistPitch = 0;
     return;
