@@ -418,6 +418,12 @@ function applyGamepad(dt){
       player.pitch -= ry * calib.lookSens;
       player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch));
     }
+    // Apply aim-assist pull (controller only, right-stick look)
+    if(typeof applyAimAssist === 'function' && _aimAssistActive){
+      player.yaw   += _aimAssistYaw;
+      player.pitch += _aimAssistPitch;
+      player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch));
+    }
   }
   // Sprint: hold L3 (direct assignment so isSprinting() always reads the right value)
   if(window._touchSprint === undefined) window._touchSprint = false;
@@ -442,9 +448,82 @@ function applyGamepad(dt){
 
 /* ============================ CONTROLLER CALIBRATION ============================ */
 // User-tunable gamepad mapping. Persisted to localStorage under "deadhold_calibration".
-const CALIB_DEFAULTS = { flipLX:false, flipLY:false, flipRX:false, flipRY:false, lookSens:0.0038, moveSens:1.0 };
+const CALIB_DEFAULTS = { flipLX:false, flipLY:false, flipRX:false, flipRY:false, lookSens:0.0038, moveSens:1.0, aimAssist:true, aimAssistStrength:40, aimAssistCone:35, aimAssistMaxDist:25 };
 const CALIB_KEY = 'deadhold_calibration';
 let calib = Object.assign({}, CALIB_DEFAULTS);
+let _aimAssistYaw = 0, _aimAssistPitch = 0; // smoothed assist offsets (radians)
+let _aimAssistActive = false; // true when a target is currently being tracked
+
+function _aaVec(){ return new THREE.Vector3(); }
+const _aaFwd = new THREE.Vector3();
+const _aaToZ = new THREE.Vector3();
+const _aaTarget = new THREE.Vector3();
+
+// Find the nearest zombie in the player's forward cone. Returns {yaw, pitch, dist}
+// of the direction to that zombie (relative to player), or null if none in range.
+function _aaFindTarget(){
+  if(!calib.aimAssist) return null;
+  const eye = currentEye();
+  const px = player.pos.x, py = player.pos.y + eye, pz = player.pos.z;
+  // Player forward from yaw/pitch
+  const cosP = Math.cos(player.pitch);
+  _aaFwd.set(Math.sin(player.yaw)*cosP, Math.sin(player.pitch), -Math.cos(player.yaw)*cosP);
+  const coneCos = Math.cos(calib.aimAssistCone * Math.PI/180);
+  const maxD = calib.aimAssistMaxDist;
+  let best = null, bestD = Infinity;
+  const consider = (zx, zy, zz) => {
+    _aaToZ.set(zx - px, zy - py, zz - pz);
+    const d = _aaToZ.length();
+    if(d < 0.5 || d > maxD) return;
+    _aaToZ.divideScalar(d);
+    const dot = _aaFwd.dot(_aaToZ);
+    if(dot < coneCos) return;
+    if(d < bestD){ bestD = d; best = {yaw: Math.atan2(_aaToZ.x, -_aaToZ.z), pitch: Math.asin(Math.max(-1, Math.min(1, _aaToZ.y))), dist: d}; }
+  };
+  for(const z of zombies){ if(z.alive){ consider(z.group.position.x, z.group.position.y + 1.0, z.group.position.z); } }
+  if(state.boss && state.boss.alive){ consider(state.boss.group.position.x, state.boss.group.position.y + 1.0, state.boss.group.position.z); }
+  return best;
+}
+
+// Per-frame aim-assist: compute a smooth yaw/pitch pull toward the nearest target.
+// Only active while the right stick is being used for look (controller aiming).
+function applyAimAssist(dt){
+  if(!gpConnected || !state.running || wbMenuOpen){
+    _aimAssistActive = false;
+    _aimAssistYaw = 0; _aimAssistPitch = 0;
+    return;
+  }
+  const gp = gpFindPad();
+  if(!gp) return;
+  // Only assist while the right stick is actually being moved (controller look).
+  const rx = gp.axes[2] || 0, ry = gp.axes[3] || 0;
+  const usingStick = Math.abs(rx) > GP_DEADZONE || Math.abs(ry) > GP_DEADZONE;
+  if(!usingStick || !calib.aimAssist || calib.aimAssistStrength <= 0){
+    _aimAssistActive = false;
+    _aimAssistYaw = 0; _aimAssistPitch = 0;
+    return;
+  }
+  const tgt = _aaFindTarget();
+  if(!tgt){
+    _aimAssistActive = false;
+    _aimAssistYaw = 0; _aimAssistPitch = 0;
+    return;
+  }
+  _aimAssistActive = true;
+  // Distance weighting: closer = stronger. Normalise by max distance.
+  const distW = Math.max(0.15, 1 - (tgt.dist / calib.aimAssistMaxDist) * 0.85);
+  const strength = (calib.aimAssistStrength / 100) * distW;
+  // Desired offset (radians) toward target, capped so it never fully snaps.
+  const maxOffset = 0.12; // ~7 degrees max pull
+  const desiredYaw = (tgt.yaw - player.yaw) * strength;
+  const desiredPitch = (tgt.pitch - player.pitch) * strength;
+  const cYaw = Math.max(-maxOffset, Math.min(maxOffset, desiredYaw));
+  const cPitch = Math.max(-maxOffset, Math.min(maxOffset, desiredPitch));
+  // Smooth per-frame lerp (ease) toward the desired pull.
+  const k = Math.min(1, dt * 8);
+  _aimAssistYaw += (cYaw - _aimAssistYaw) * k;
+  _aimAssistPitch += (cPitch - _aimAssistPitch) * k;
+}
 function loadCalib(){
   try{
     const raw = localStorage.getItem(CALIB_KEY);
@@ -463,6 +542,49 @@ function saveCalib(){
 }
 let calibOpen = false;
 function calibSyncUI(){
+  // Inject the Aim Assist controls into the calibration panel (idempotent).
+  const menu = document.getElementById('calibMenu');
+  if(menu && !menu.querySelector('.aa-section')){
+    const sec = document.createElement('div');
+    sec.className = 'aa-section';
+    sec.innerHTML =
+      '<div class="aa-section-title">Aim Assist (Controller)</div>' +
+      '<div class="aa-row"><label>Aim Assist</label>' +
+        '<button class="aa-toggle" id="aaToggle">ON</button></div>' +
+      '<div class="aa-row"><label>Strength</label>' +
+        '<input type="range" class="aa-range" id="aaStrength" min="0" max="100" step="1">' +
+        '<span class="aa-val" id="aaStrengthVal">40%</span></div>' +
+      '<div class="aa-row"><label>Cone Angle</label>' +
+        '<input type="range" class="aa-range" id="aaCone" min="10" max="90" step="1">' +
+        '<span class="aa-val" id="aaConeVal">35&deg;</span></div>' +
+      '<div class="aa-row"><label>Max Distance</label>' +
+        '<input type="range" class="aa-range" id="aaDist" min="5" max="60" step="1">' +
+        '<span class="aa-val" id="aaDistVal">25</span></div>';
+    menu.appendChild(sec);
+    const tg = document.getElementById('aaToggle');
+    tg.addEventListener('click', function(){
+      calib.aimAssist = !calib.aimAssist;
+      saveCalib(); calibSyncUI();
+    });
+    const bind = (id, key, valId, fmt) => {
+      const el = document.getElementById(id);
+      el.addEventListener('input', function(){
+        calib[key] = parseFloat(el.value);
+        document.getElementById(valId).textContent = fmt(calib[key]);
+        saveCalib();
+      });
+    };
+    bind('aaStrength','aimAssistStrength','aaStrengthVal', v=>v+'%');
+    bind('aaCone','aimAssistCone','aaConeVal', v=>v+'\u00b0');
+    bind('aaDist','aimAssistMaxDist','aaDistVal', v=>v);
+  }
+  // Reflect current state into the controls.
+  const tg2 = document.getElementById('aaToggle');
+  if(tg2){ tg2.textContent = calib.aimAssist ? 'ON' : 'OFF'; tg2.classList.toggle('on', !!calib.aimAssist); }
+  const setV = (id, valId, v, fmt) => { const e=document.getElementById(id); if(e) e.value=v; const s=document.getElementById(valId); if(s) s.textContent=fmt(v); };
+  setV('aaStrength','aaStrengthVal', calib.aimAssistStrength, v=>v+'%');
+  setV('aaCone','aaConeVal', calib.aimAssistCone, v=>v+'\u00b0');
+  setV('aaDist','aaDistVal', calib.aimAssistMaxDist, v=>v);
   const set = (id, v)=>{ const el = document.getElementById(id); if(el) el.checked = v; };
   set('calibFlipLX', calib.flipLX);
   set('calibFlipLY', calib.flipLY);
