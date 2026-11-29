@@ -97,7 +97,7 @@ const WB_ATTACH_DEFS = [
 // Player stat upgrades (multi-level)
 const WB_STAT_UPGRADES = [
   {key:'defense', name:'Defense Plating', baseCost:240, costMult:1.5, maxLevel:5, desc:'-6% damage taken per level'},
-  {key:'speed', name:'Player Speed', baseCost:300, costMult:1.5, maxLevel:5, desc:'+15% movement speed per level'},
+  {key:'speed', name:'Player Speed', baseCost:250, costMult:1.5, maxLevel:5, desc:'+8% movement speed per level'},
   {key:'damage', name:'Damage Boost', baseCost:360, costMult:1.6, maxLevel:5, desc:'+9% weapon damage per level'},
   {key:'fireRate', name:'Fire Rate', baseCost:300, costMult:1.6, maxLevel:5, desc:'+7.2% trigger speed per level'},
   {key:'magSize', name:'Mag Size', baseCost:270, costMult:1.5, maxLevel:5, desc:'+1 round per level'},
@@ -127,7 +127,7 @@ function getUpgradeCost(def, level){
 }
 // NOTE: every per-level effect below is nerfed ~40% (e.g. 0.10 -> 0.06, 0.15 -> 0.09, 2 -> 1, 0.12 -> 0.07, 20 -> 12, 4 -> 2.4, 3 -> 1.8, 5 -> 3, 0.20 -> 0.12).
 function getDefenseReduction(){ return statUpgrades.defense * 0.036; }
-function getSpeedMultiplier(){ return 1 + statUpgrades.speed * 0.15; }
+function getSpeedMultiplier(){ return 1 + statUpgrades.speed * 0.08; }
 function getDamageMultiplier(){ return 1 + statUpgrades.damage * 0.054; }
 function getFireRateMultiplier(){ return 1 + statUpgrades.fireRate * 0.0432; }
 function getMagSizeBonus(){ return statUpgrades.magSize * 0.6; }
@@ -230,6 +230,7 @@ function wbOpenMenu(){
   // Stat upgrade rows grouped by category
   const categories = [
     {name:'COMBAT', keys:['damage','fireRate','magSize','reloadSpeed','headshot','critChance']},
+    {name:'MOVEMENT', keys:['speed']},
     {name:'SURVIVAL', keys:['maxHealth','regen','armor','staminaPool','staminaRegen']},
     {name:'ECONOMY / META', keys:['pointMult','discount','startAmmo']},
     {name:'WILDCARD', keys:['zombieSlow','grenade','medkit','spawnShield']}
