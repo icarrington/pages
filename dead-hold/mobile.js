@@ -455,6 +455,7 @@ let _aimAssistYaw = 0, _aimAssistPitch = 0; // smoothed assist offsets (radians)
 let _aimAssistActive = false; // true when a target is currently being tracked
 
 function _aaVec(){ return new THREE.Vector3(); }
+const _aaEye = new THREE.Vector3();
 const _aaFwd = new THREE.Vector3();
 const _aaToZ = new THREE.Vector3();
 const _aaTarget = new THREE.Vector3();
@@ -465,6 +466,7 @@ function _aaFindTarget(){
   if(!calib.aimAssist) return null;
   const eye = currentEye();
   const px = player.pos.x, py = player.pos.y + eye, pz = player.pos.z;
+  _aaEye.set(px, py, pz);
   // Player forward from yaw/pitch
   const cosP = Math.cos(player.pitch);
   _aaFwd.set(Math.sin(player.yaw)*cosP, Math.sin(player.pitch), -Math.cos(player.yaw)*cosP);
@@ -478,6 +480,9 @@ function _aaFindTarget(){
     _aaToZ.divideScalar(d);
     const dot = _aaFwd.dot(_aaToZ);
     if(dot < coneCos) return;
+    // Line-of-sight check: reject if any solid obstacle blocks the ray before reaching the zombie
+    const losDist = rayHitWalls(_aaEye, _aaToZ, d);
+    if(losDist < d - 0.3) return; // blocked by a wall/collider
     if(d < bestD){ bestD = d; best = {yaw: Math.atan2(_aaToZ.x, -_aaToZ.z), pitch: Math.asin(Math.max(-1, Math.min(1, _aaToZ.y))), dist: d}; }
   };
   for(const z of zombies){ if(z.alive){ consider(z.group.position.x, z.group.position.y + 1.15, z.group.position.z); } }
