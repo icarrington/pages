@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<!-- page-version: 1796200000 -->
+<!-- page-version (before the split): 1795183816 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DEAD HOLD</title>
+<link rel="stylesheet" href="style.css?v=1796200000">
+</head>
+<body data-input="kbm">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<canvas id="game"></canvas>
+
+<div id="touchUI">
+  <div id="mobileTag">MOBILE MODE</div>
+  <div id="joyBase"><div id="joyThumb"></div></div>
+  <div id="lookArea"></div>
+  <div class="tbtn" id="btnFire">FIRE</div>
+  <div class="tbtn" id="btnJump">JUMP</div>
+  <div class="tbtn" id="btnReload">RELOAD</div>
+  <div class="tbtn" id="btnDash">DASH</div>
+  <div class="tbtn" id="btnScope">SCOPE</div>
+  <div class="tbtn" id="btnWorkbench">BENCH</div>
+  <div class="tbtn" id="btnCycle">CYCLE</div>
+  <div class="tbtn" id="btnCrouch">CROUCH</div>
+  <div class="tbtn" id="btnPause" aria-label="Pause">II</div>
+  <div id="tSlots"></div>
+</div>
+
+<div id="hud">
+  <div class="corner tl">
+    <div class="label">Health</div>
+    <div class="bar"><div class="fill" id="healthFill"></div><span class="num" id="healthNum">100</span></div>
+    <div class="label" style="margin-top:12px">Stamina</div>
+    <div class="bar"><div class="fill" id="stamFill"></div></div>
+  </div>
+  <div class="corner tr">
+    <div class="stat"><span class="k">Wave</span><span id="wave">1</span></div>
+    <div class="stat" style="margin-top:8px"><span class="k">Points</span><span id="points">0</span></div>
+    <div class="stat" style="margin-top:8px"><span class="k">Kills</span><span id="kills">0</span></div>
+    <div class="stat" style="margin-top:8px"><span class="k">Headshots</span><span id="headshots">0</span></div>
+    <div class="stat" style="margin-top:8px"><span class="k">Zombies Left</span><span id="zombiesLeft">0</span></div>
+  </div>
+  <div class="corner bl">
+    <div class="label">Ammo</div>
+    <div class="ammo" id="ammo"><span id="mag">∞</span> <span class="res">/ <span id="reserve">∞</span></span></div>
+    <div id="weaponName">Pistol</div>
+  </div>
+  <div class="corner br">
+    <div class="label">Weapons</div>
+    <div class="slots" id="slots"></div>
+  </div>
+  <div id="crosshair"><i></i></div>
+  <div id="scopeCrosshair"><i></i></div>
+  <div id="hitmarker"></div>
+  <div id="vignette"></div>
+  <div id="bossBar" class="hidden"><div class="bossLabel">BOSS</div><div class="bossTrack"><div class="bossFill" id="bossFill"></div><span class="bossNum" id="bossNum">0</span></div></div>
+  <div id="weaponPrompt"></div>
+  <div id="rpgReload">RELOADING
+    <div class="rpg-reload-track"><div class="rpg-reload-fill" id="rpgReloadFill"></div></div>
+  </div>
+  <div id="crouchInd">CROUCHED</div>
+  <div id="waveBanner"></div>
+  <div id="wbHint"></div>
+  <div id="waveCountdown"><div class="cd-label">Next wave in</div><div class="cd-num" id="cdNum">12</div><div class="cd-skip" id="cdSkip"></div></div>
+  <div id="toast"></div>
+</div>
+
+<div id="wbMenu" class="hidden">
+  <div class="wb-card">
+    <div class="wb-title">WEAPON WORKBENCH</div>
+    <div class="wb-sub">Weapon Upgrades</div>
+    <div class="wb-head">
+      <div>
+        <div class="wb-weapon"></div>
+        <div class="wb-mag"></div>
+      </div>
+      <div class="wb-pts"></div>
+    </div>
+    <div class="wb-rows"></div>
+    <button class="wb-close" id="wbCloseBtn">Close (E / ESC)</button>
+  </div>
+</div>
+
+<div class="screen" id="startScreen">
+  <div class="card">
+    <div class="tag">Zombie Survival // Sector Bunker</div>
+    <h1>DEAD <span>HOLD</span></h1>
+    <p class="sub">Hold the line. Survive the waves. You start with only a pistol — earn points for every hit and kill, then spend them at the workbench on new guns and upgrades. Every fifth wave brings a boss.</p>
+    <ul class="controls ctl-kbm">
+      <li><span class="key">W A S D</span> Move</li>
+      <li><span class="key">MOUSE</span> Aim</li>
+      <li><span class="key">CLICK</span> Shoot</li>
+      <li><span class="key">RMB</span> Aim down sights</li>
+      <li><span class="key">SHIFT</span> Sprint</li>
+      <li><span class="key">SPACE</span> Jump</li>
+      <li><span class="key">C</span> Crouch</li>
+      <li><span class="key">R</span> Reload</li>
+      <li><span class="key">1-9 / Q / WHEEL</span> Switch gun</li>
+      <li><span class="key">E</span> Workbench</li>
+      <li><span class="key">N</span> Start next wave now</li>
+      <li><span class="key">P / ESC</span> Pause</li>
+    </ul>
+    <ul class="controls ctl-pad">
+      <li><span class="pad-glyph">LS</span> Move · click to sprint</li>
+      <li><span class="pad-glyph">RS</span> Look · click to crouch</li>
+      <li><span class="pad-glyph">RT</span> Shoot</li>
+      <li><span class="pad-glyph">LT</span> Aim down sights</li>
+      <li><span class="pad-glyph g-a">A</span> Jump</li>
+      <li><span class="pad-glyph g-x">X</span> Reload</li>
+      <li><span class="pad-glyph g-b">B</span> Workbench / crouch</li>
+      <li><span class="pad-glyph g-y">Y</span> Last gun</li>
+      <li><span class="pad-glyph">LB RB</span> Switch gun</li>
+      <li><span class="pad-glyph">View</span> Start next wave now</li>
+      <li><span class="pad-glyph">Start</span> Pause</li>
+    </ul>
+    <ul class="controls ctl-touch">
+      <li><span class="key">LEFT STICK</span> Move</li>
+      <li><span class="key">DRAG RIGHT</span> Look</li>
+      <li><span class="key">FIRE</span> Hold to shoot, slide to aim</li>
+      <li><span class="key">DOUBLE-TAP</span> Aim down sights</li>
+      <li><span class="key">BENCH</span> Workbench (when close)</li>
+      <li><span class="key">II</span> Pause &amp; settings</li>
+    </ul>
+    <button class="btn" id="startBtn">Start</button>
+    <button class="btn ghost" id="calibStartBtn">Settings</button>
+  </div>
+</div>
+
+<div id="calibMenu" class="hidden">
+  <div class="calib-card">
+    <div class="calib-head">
+      <div class="calib-title">SETTINGS</div>
+      <button class="calib-x" id="calibCloseBtn" title="Close">&#10005;</button>
+    </div>
+    <div class="calib-sub" id="calibPad">No controller detected — press any button</div>
+    <div class="calib-section">
+      <div class="calib-sec-label">LIVE STICK VALUES</div>
+      <div class="calib-sticks">
+        <div class="calib-stick">
+          <div class="calib-stick-name">LEFT (Move)</div>
+          <div class="calib-stick-val" id="calibLX">X 0.00</div>
+          <div class="calib-stick-val" id="calibLY">Y 0.00</div>
+        </div>
+        <div class="calib-stick">
+          <div class="calib-stick-name">RIGHT (Look)</div>
+          <div class="calib-stick-val" id="calibRX">X 0.00</div>
+          <div class="calib-stick-val" id="calibRY">Y 0.00</div>
+        </div>
+      </div>
+    </div>
+    <div id="settingsRows"></div>
+    <div class="calib-foot">
+      <span class="calib-hint"><span class="pad-only">D-pad: move · ←/→: change · B: back</span><span class="kbm-only">Arrow keys work too · Esc: back</span></span>
+      <button class="calib-btn" id="calibResetBtn">Reset to defaults</button>
+    </div>
+  </div>
+</div>
+
+<div class="screen hidden" id="pauseScreen">
+  <div class="card">
+    <div class="tag" id="pauseReason"></div>
+    <div class="over-title pause-title">PAUSED</div>
+    <button class="btn" id="resumeBtn">Resume</button>
+    <button class="btn ghost" id="pauseSettingsBtn">Settings</button>
+    <button class="btn ghost" id="pauseRestartBtn">Restart</button>
+    <button class="btn ghost" id="pauseQuitBtn">Quit to title</button>
+  </div>
+</div>
+
+<div class="screen hidden" id="overScreen">
+  <div class="card">
+    <div class="tag">Mission Failed</div>
+    <div class="over-title">YOU DIED</div>
+    <div class="stats">
+      <div class="box hl"><div class="n" id="oWave">1</div><div class="l">Wave</div></div>
+      <div class="box"><div class="n" id="oKills">0</div><div class="l">Kills</div></div>
+      <div class="box"><div class="n" id="oPoints">0</div><div class="l">Points</div></div>
+      <div class="box"><div class="n" id="oHead">0</div><div class="l">Headshots</div></div>
+      <div class="box"><div class="n" id="oTime">0s</div><div class="l">Survived</div></div>
+      <div class="box"><div class="n" id="oAcc">0%</div><div class="l">Accuracy</div></div>
+    </div>
+    <button class="btn" id="restartBtn">Restart</button>
+    <button class="btn ghost" id="overTitleBtn">Title screen</button>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<!-- The game's code, one file per system (see the comment at the top of each). The ?v= number busts browser caches: bump it when files change. -->
+<script src="core.js?v=1796200000"></script>
+<script src="world.js?v=1796200000"></script>
+<script src="guns-1.js?v=1796200000"></script>
+<script src="guns-2.js?v=1796200000"></script>
+<script src="weapons.js?v=1796200000"></script>
+<script src="rpg.js?v=1796200000"></script>
+<script src="zombies.js?v=1796200000"></script>
+<script src="boss.js?v=1796200000"></script>
+<script src="workbench.js?v=1796200000"></script>
+<script src="mobile.js?v=1796200000"></script>
+<script src="gamepad.js?v=1796200000"></script>
+<script src="controls.js?v=1796200000"></script>
+<script src="game.js?v=1796200000"></script>
+<script src="main.js?v=1796200000"></script>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<!-- bot-score-helper --><script>
+(function(){
+  function fnv(s){ var h=0x811c9dc5; for(var i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,0x01000193)>>>0; } return h; }
+  function game(){ var p=location.pathname.split('/').filter(function(x){return x&&x!=='index.html';}); return (p[p.length-1]||'game').toLowerCase().replace(/[^a-z0-9-]/g,''); }
+  window.botScore=function(st){
+    st=st||{}; var g=game(), v={}, parts=[], sum=[g];
+    ['wave','kills','points','headshots','time'].forEach(function(k){
+      var x=st[k]; if(k==='time') x=(st.time!=null?st.time:st.seconds);
+      x=Math.max(0,Math.floor(+x||0)); v[k]=x; sum.push(x);
+      if(st[k]!=null||(k==='time'&&st.seconds!=null)) parts.push(k==='time'?'time '+Math.floor(x/60)+':'+('0'+x%60).slice(-2):k+' '+x);
+    });
+    var line='SCORE '+g+' '+parts.join(' \u00b7 ')+' #'+fnv(sum.join('|')+'|isaiahgpt-scores-v1').toString(36);
+    try{ document.exitPointerLock&&document.exitPointerLock(); }catch(e){}
+    var old=document.getElementById('bot-score'); if(old) old.remove();
+    var d=document.createElement('div'); d.id='bot-score';
+    d.style.cssText='position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:99999;max-width:92vw;background:rgba(10,14,12,.94);color:#dfe;border:1px solid #4a7;border-radius:10px;padding:10px 12px;font:13px/1.4 monospace;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.6)';
+    d.innerHTML='<div style="opacity:.8;margin-bottom:6px">Paste this in Discord to get on the leaderboard</div>';
+    var t=document.createElement('div'); t.textContent=line; t.style.cssText='user-select:all;word-break:break-all;margin-bottom:8px;color:#fff';
+    var b=document.createElement('button'); b.textContent='Copy';
+    b.style.cssText='font:inherit;padding:5px 14px;border-radius:6px;border:0;background:#3c9;color:#021;cursor:pointer';
+    b.onclick=function(e){ e.stopPropagation(); (navigator.clipboard?navigator.clipboard.writeText(line):Promise.reject()).then(function(){ b.textContent='Copied \u2713'; },function(){ b.textContent='Select the line and copy it'; }); };
+    var x=document.createElement('button'); x.textContent='\u2715'; x.title='Close';
+    x.style.cssText='font:inherit;margin-left:8px;padding:5px 9px;border-radius:6px;border:0;background:#333;color:#ccc;cursor:pointer';
+    x.onclick=function(e){ e.stopPropagation(); d.remove(); };
+    d.appendChild(t); d.appendChild(b); d.appendChild(x); document.body.appendChild(d);
+    return line;
+  };
+})();
+</script><!-- /bot-score-helper -->
+</body>
+</html>
