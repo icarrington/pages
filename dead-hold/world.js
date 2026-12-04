@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: the map: terrain, objects, colliders, lights
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ WORLD ============================ */
@@ -19,28 +19,6 @@ function makeTex(draw, rx, ry){
   t.repeat.set(rx||1, ry||1);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
-}
-function texWall(){
-  return makeTex(function(g,s){
-    g.fillStyle='#5a9a4a'; g.fillRect(0,0,s,s);
-    // grass blades
-    g.strokeStyle='#6ab050'; g.lineWidth=1;
-    for(let i=0;i<120;i++){ const x=Math.random()*s, y=Math.random()*s; g.beginPath(); g.moveTo(x,y); g.lineTo(x+1,y-3); g.stroke(); }
-    for(let i=0;i<40;i++){
-      g.fillStyle='rgba(106,106,122,'+(0.15+Math.random()*0.3)+')';
-      const r=8+Math.random()*30;
-      g.beginPath(); g.arc(Math.random()*s,Math.random()*s,r,0,7); g.fill();
-    }
-    g.strokeStyle='rgba(90,90,106,0.5)'; g.lineWidth=1;
-    for(let i=0;i<14;i++){
-      g.beginPath();
-      let x=Math.random()*s, y=Math.random()*s; g.moveTo(x,y);
-      for(let j=0;j<6;j++){ x+=(Math.random()-0.5)*40; y+=(Math.random()-0.5)*40; g.lineTo(x,y); }
-      g.stroke();
-    }
-    g.strokeStyle='rgba(70,70,86,0.45)'; g.lineWidth=2;
-    for(let i=1;i<4;i++){ g.beginPath(); g.moveTo(i*64,0); g.lineTo(i*64,s); g.stroke(); g.beginPath(); g.moveTo(0,i*64); g.lineTo(s,i*64); g.stroke(); }
-  },2,2);
 }
 function texFloor(){
   return makeTex(function(g,s){
@@ -135,19 +113,11 @@ function texCeiling(){
   },2,2);
 }
 
-const concrete = new THREE.MeshLambertMaterial({map:texWall(), visible:false}); // hedges (green walls removed)
 const concreteDark = new THREE.MeshLambertMaterial({map:texFloor()}); // grass
-const wood = new THREE.MeshLambertMaterial({map:texCrate()}); // sand bunker
-const metal = new THREE.MeshLambertMaterial({map:texBarrel()}); // sand bunker
+// The sand textures are very bright; a darker base colour stops them blowing out to white under the lights.
+const wood = new THREE.MeshLambertMaterial({map:texCrate(), color:0x5a5244}); // sand bunker
+const metal = new THREE.MeshLambertMaterial({map:texBarrel(), color:0x5a5244}); // sand bunker
 const ceilMat = new THREE.MeshLambertMaterial({map:texCeiling(), side:THREE.FrontSide}); // sky
-const outerWallMat = new THREE.MeshLambertMaterial({map:texWall()}); // outer arena walls
-/* Workbench "Upgrade All Attachments" button styles */
-(function(){
-  const st = document.createElement('style');
-  st.textContent = '.wb-upgrade-btn{cursor:pointer;border:1px solid var(--accent);background:rgba(0,0,0,.25);color:var(--accent);font-size:10px;font-weight:800;letter-spacing:.4px;padding:4px 8px;border-radius:4px;text-transform:uppercase;white-space:nowrap;transition:background .12s,transform .08s}.wb-upgrade-btn:hover:not(:disabled){background:var(--accent);color:#000}.wb-upgrade-btn:active:not(:disabled){transform:scale(.96)}.wb-upgrade-btn:disabled,.wb-upgrade-btn.locked,.wb-upgrade-btn.maxed{cursor:not-allowed;opacity:.55;border-color:var(--dim);color:var(--dim);background:rgba(0,0,0,.15)}.wb-upgrade-btn.maxed{border-color:var(--ok,#4caf50);color:var(--ok,#4caf50);opacity:.8}.wb-gp-sel{outline:2px solid #4cff4c !important;outline-offset:-2px;background:rgba(76,255,76,0.18) !important;box-shadow:0 0 12px rgba(76,255,76,0.45),inset 0 0 8px rgba(76,255,76,0.15);border-color:#4cff4c !important}';
-  document.head.appendChild(st);
-})();
-
 function box(w,h,d,mat,x,y,z){
   const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
   m.position.set(x,y,z); scene.add(m); return m;
@@ -176,7 +146,6 @@ const terrainGeo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_R
 terrainGeo.rotateX(-Math.PI / 2);
 const tPos = terrainGeo.attributes.position;
 const tColors = new Float32Array(tPos.count * 3);
-const grassBase = new THREE.Color(0x3a7a30);
 const grassLight = new THREE.Color(0x5a9a48);
 const grassDark = new THREE.Color(0x2a5a22);
 for(let i = 0; i < tPos.count; i++){
@@ -200,26 +169,6 @@ grassRing.rotation.x = -Math.PI/2; grassRing.position.y = -3.5; scene.add(grassR
 // Sky (inverted plane above)
 const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALF*2,HALF*2), ceilMat);
 ceil.rotation.x = -Math.PI/2; ceil.position.y = 25; scene.add(ceil);
-
-// Walls (with door gaps)
-function wallSeg(x,z,thick,depth,rotY){
-  const m = box(thick,4.2,depth,concrete,x,2.1,z);
-  if(rotY) m.rotation.y = rotY;
-  return m;
-}
-// Inner walls at ±45 removed: player can walk freely to the outer fence at ±60
-
-// ============================ VISIBLE FENCE (border) ============================
-// The player is clamped to +/-60 in resolveCollision(). This fence is a purely
-// VISUAL barrier placed exactly on that boundary so the edge reads as a real
-// fence instead of an invisible wall. It is NOT added to `colliders` (the
-// existing boundary clamp already blocks movement), so it never changes gameplay.
-// Low-poly flat-shaded boxes to match the rest of the scene.
-// FENCE REMOVED (dead hold): the visible perimeter fence is no longer rendered.
-// It was purely visual (never added to `colliders`), so no collision changes are
-// needed — the player already moves freely to the map edge.
-
-
 
 // Sand bunkers (low mounds) — obstacles, spread over the larger arena
 const bunkerDefs = [
@@ -256,17 +205,22 @@ const treeDefs = [
   [24,48],[-24,48],[24,-48],[-24,-48],
   [-52,36],[52,36],[-52,-36],[52,-36]
 ];
-treeDefs.forEach(p=>{
-  const groundY = terrainHeight(p[0], p[1]);
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25,0.35,2.2,10), trunkMat);
-  trunk.position.set(p[0], groundY + 1.1, p[1]); scene.add(trunk);
-  const canopy = new THREE.Mesh(new THREE.ConeGeometry(1.6,2.6,12), canopyMat);
-  canopy.position.set(p[0], groundY + 3.4, p[1]); scene.add(canopy);
-  addCollider(p[0],p[1],0.5,0.5,4.2);
-});
+// Trees are drawn as two instanced meshes (2 draw calls instead of ~90).
+{
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25,0.35,2.2,10), trunkMat, treeDefs.length);
+  const canopies = new THREE.InstancedMesh(new THREE.ConeGeometry(1.6,2.6,12), canopyMat, treeDefs.length);
+  const m = new THREE.Matrix4();
+  treeDefs.forEach((p,i)=>{
+    const groundY = terrainHeight(p[0], p[1]);
+    m.makeTranslation(p[0], groundY + 1.1, p[1]); trunks.setMatrixAt(i, m);
+    m.makeTranslation(p[0], groundY + 3.4, p[1]); canopies.setMatrixAt(i, m);
+    addCollider(p[0],p[1],0.5,0.5,4.2);
+  });
+  scene.add(trunks, canopies);
+}
 
 // Scattered small sand mounds, spread over the larger arena
-const debrisMat = new THREE.MeshLambertMaterial({map:texCrate()});
+const debrisMat = new THREE.MeshLambertMaterial({map:texCrate(), color:0x5a5244});
 const debrisDefs = [
   [-7.5,-9,0.5,0.4,0.6],[-9,10.5,0.4,0.3,0.5],[10.5,-15,0.6,0.5,0.7],
   [12,6,0.4,0.35,0.5],[-15,3,0.5,0.4,0.5],[3,19.5,0.45,0.3,0.55],
@@ -282,6 +236,16 @@ debrisDefs.forEach(d=>{
   m.rotation.y = Math.random()*Math.PI;
   // Low collision footprint so the player can jump over the debris
   addCollider(d[0],d[1],Math.max(d[2],d[4])/2+0.15,Math.max(d[2],d[4])/2+0.15,d[3]);
+});
+
+// Small sand bunkers
+const bunkerMat2 = new THREE.MeshLambertMaterial({map:texBarrel(), color:0x5a5244});
+const smallBunkerGeo = new THREE.CylinderGeometry(0.5,0.7,0.5,14);
+[[-21,-9],[9,-19.5],[21,16.5],[-15,20],[15,-20],[25,10],[-25,-10],[10,25],[40,20],[-40,20],[20,40],[-20,40],[40,-20],[-40,-20],[20,-40],[-20,-40]].forEach(p=>{
+  const m = new THREE.Mesh(smallBunkerGeo, bunkerMat2);
+  m.position.set(p[0], terrainHeight(p[0],p[1]) + 0.25, p[1]);
+  scene.add(m);
+  addCollider(p[0],p[1],0.5,0.5,0.5);
 });
 
 /* ============================ LIGHTS ============================ */

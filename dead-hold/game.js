@@ -1,135 +1,127 @@
 "use strict";
-// Dead Hold: damage and regen, game flow (start, waves, game over), HUD
+// Dead Hold: damage and regen, game flow (title, start, game over), HUD
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ DAMAGE / REGEN ============================ */
 function damagePlayer(amount){
-  // GOD MODE: no damage from any source
-  if(state.godMode){
-    state.health = getMaxHealth();
-    return;
-  }
-  // Spawn shield: reduces incoming damage by 50% (not full invulnerability)
-  let shieldMultiplier = 1.0;
-  if(state.spawnShieldT > 0) shieldMultiplier = 0.5;
-  // Apply defense reduction
-  const reduction = getDefenseReduction();
-  let finalDamage = amount * (1 - reduction) * shieldMultiplier;
-  // Apply armor (flat reduction)
+  if(!state.running) return;
+  if(state.godMode){ state.health = getMaxHealth(); return; }
+  // Hit Shield upgrade: half damage for a moment after each hit
+  const shield = state.spawnShieldT > 0 ? 0.5 : 1.0;
+  let finalDamage = amount * (1 - getDefenseReduction()) * shield;
   finalDamage = Math.max(1, finalDamage - getArmorReduction());
   state.health -= finalDamage;
   state.lastHitTime = state.seconds;
-  state.damageFlash = 1;
-  // Activate spawn shield
+  state.damageFlash = Math.min(1, 0.45 + finalDamage/40);
   state.spawnShieldT = getSpawnShieldDuration();
   playHurt();
+  if(typeof padRumble === 'function') padRumble(Math.min(1, 0.3 + finalDamage/30), 0.4, 160);
   if(state.health<=0){ state.health=0; endGame(); }
-  updateHUD();
+  hudDirty = true;
 }
 
 /* ============================ GAME FLOW ============================ */
-function resetGame(){
-  crouching = false;
-  crouchBlend = 0;
-  // clear zombies
-  for(const z of zombies) scene.remove(z.group);
-  zombies.length = 0;
-  if(state.boss) scene.remove(state.boss.group);
+function clearWorld(){
+  for(const z of zombies.slice()) removeZombie(z);
   spawnQueue.length = 0;
+  if(state.boss) removeBoss();
+  for(let i = lightningProjectiles.length-1; i >= 0; i--) removeFireball(lightningProjectiles[i], i);
+  for(const r of rpgRockets) scene.remove(r.group);
+  rpgRockets.length = 0;
+  updateZombieBeacons();
+}
+function resetGame(){
+  clearWorld();
+  setCrouch(false); crouchBlend = 0;
+  for(const k in sprintReq) sprintReq[k] = false;
+  staminaLockout = false;
+  for(const k in statUpgrades) statUpgrades[k] = 0;
+  for(const k in wbAttachments) delete wbAttachments[k];
   state.health=getMaxHealth(); state.stamina=getMaxStamina();
-  state.wave=1; state.points=0; state.kills=0; state.headshots=0;
+  state.wave=0; state.points=0; state.kills=0; state.headshots=0;
   state.shotsFired=0; state.shotsHit=0;
   state.seconds=0; state.lastHitTime=-99; state.lastKillTime=0;
   state.reloading=false; state.reloadT=0; state.reloadDur=1;
   state.recoil=0; state.muzzleT=0;
-  state.groanTimer=0; state.damageFlash=0; state.waveGap=0;
-  state.hasDoubleShotgun=false;
-  window._touchSprint = false;
-  state.boss=null; state.bossPending=false; state.bossWarnT=0; state.bossSpawnT=0;
+  state.groanTimer=0; state.damageFlash=0;
+  state.bossPending=false; state.bossWarnT=0; state.bossSpawnT=0;
   state.spawnShieldT=0;
   state.rpgReloading=false; state.rpgReloadT=0; state.rpgReloadDur=0; state.rpgFullReload=false;
   state.rocketJumpT=0;
-  // Clean up fireball projectiles
-  for(const p of lightningProjectiles){
-    scene.remove(p);
-  }
-  lightningProjectiles.length = 0;
-  clearWeaponDrops();
-  // Reset boss lightning cooldown
-  if(state.boss) state.boss.lightningCd = 3.0;
-  
-  // Reset to base state
-  ownedWeapons.length = 0; ownedWeapons.push('pistol'); // start with pistol only
-  Object.keys(MAGS).forEach(w=>{
-    mags[w]=Math.floor(MAGS[w] + getMagSizeBonus());
-    if(w === 'pistol') reserves[w] = Math.floor(116 + (getStartAmmoBonus() * MAGS[w]));
-    else reserves[w]=Math.floor((MAGS[w]*10) + (getStartAmmoBonus() * MAGS[w])); // 10 full magazines + starting ammo bonus
-  });
-  
-  // Clear any pending dev actions to prevent stacking on wave reset
-  if(window._devActionQueue) window._devActionQueue.length = 0;
-  
-  player.pos.set(0,1.7,0); player.vel.set(0,0,0);
+  state.paused=false;
+
+  // Back to a lone pistol with a full magazine
+  ownedWeapons.length = 0; ownedWeapons.push('pistol');
+  for(const w in WEAPONS){ mags[w] = WEAPONS[w].mag; reserves[w] = WEAPONS[w].reserve; }
+  activeWeapon = 'pistol'; lastWeapon = 'pistol';
+
+  player.pos.set(0, terrainHeight(0,0) + EYE, 0); player.vel.set(0,0,0);
   player.yaw=0; player.pitch=0; player.bob=0;
   player.grounded=true;
-  camera.position.set(0,1.7,0);
+  camera.position.copy(player.pos);
   resetAds();
   updateRedDot();
-  state.over=false; state.running=true;
-  activeWeapon='pistol';
   updateWeaponSlots();
-  // 3-second countdown before Wave 1
+  state.over=false; state.running=true;
+  // 3-second countdown before wave 1
   state.waveGap = 3.0;
-  state.wave = 0; // Will be set to 1 when startWave is called
   showBanner('GET READY', false);
-  updateHUD();
+  hudDirty = true;
 }
 function startGame(){
-  // Hide pause overlay if visible
-  const overlay = document.getElementById('pauseOverlay');
-  if(overlay) overlay.style.display = 'none';
   ensureAudio();
-  resetGame();
+  menuNav.closeAll();
   document.getElementById('startScreen').classList.add('hidden');
   document.getElementById('overScreen').classList.add('hidden');
-  canvas.requestPointerLock && canvas.requestPointerLock();
-  // Mobile: kick off the render loop if it hasn't started yet
-  if(!window._loopStarted){
-    window._loopStarted = true;
-    requestAnimationFrame(loop);
-  }
+  document.getElementById('pauseScreen').classList.add('hidden');
+  const bs = document.getElementById('bot-score'); if(bs) bs.remove();
+  resetGame();
+  lastT = performance.now();
+  if(lastInput !== 'pad' && !isTouch) canvas.requestPointerLock && canvas.requestPointerLock();
+}
+function showTitle(){
+  state.running = false; state.over = false; state.paused = false;
+  clearWorld();
+  document.getElementById('bossBar').classList.add('hidden');
+  document.getElementById('startScreen').classList.remove('hidden');
+  menuNav.closeAll();
+  menuNav.open(document.getElementById('startScreen'), {selector:'.btn', onStart: startGame});
 }
 function endGame(){
-  // Hide pause overlay if visible
-  const overlay = document.getElementById('pauseOverlay');
-  if(overlay) overlay.style.display = 'none';
   state.running=false; state.over=true;
   resetAds();
-  if(state.boss){ scene.remove(state.boss.group); state.boss=null; }
-  if(document.pointerLockElement===canvas) document.exitPointerLock();
+  mouseDown = false;
+  if(state.boss) removeBoss();
+  releasePointer();
   const secs = Math.floor(state.seconds);
   const acc = state.shotsFired>0 ? Math.round(state.shotsHit/state.shotsFired*100) : 0;
   document.getElementById('oWave').textContent = state.wave;
   document.getElementById('oKills').textContent = state.kills;
   document.getElementById('oPoints').textContent = state.points;
   document.getElementById('oHead').textContent = state.headshots;
-  document.getElementById('oTime').textContent = secs+'s';
+  document.getElementById('oTime').textContent = Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
   document.getElementById('oAcc').textContent = acc+'%';
   document.getElementById('bossBar').classList.add('hidden');
+  document.getElementById('waveCountdown').classList.remove('show');
   document.getElementById('overScreen').classList.remove('hidden');
-  // call botScore once
+  menuNav.closeAll();
+  menuNav.open(document.getElementById('overScreen'), {selector:'.btn', onStart: startGame});
   if(window.botScore){
     try{ window.botScore({wave:state.wave, kills:state.kills, points:state.points, headshots:state.headshots, seconds:secs}); }catch(e){}
   }
 }
 
 /* ============================ HUD ============================ */
+// The HUD is redrawn once per frame at most, and only when something set hudDirty.
 const hudCache = {};
-function setNum(id,val){ if(hudCache[id]!==val){ hudCache[id]=val; document.getElementById(id).textContent=val; } }
+const $ = id => document.getElementById(id);
+function setNum(id,val){ if(hudCache[id]!==val){ hudCache[id]=val; $(id).textContent=val; } }
+function setStyle(id, prop, val){ const k = id+'.'+prop; if(hudCache[k]!==val){ hudCache[k]=val; $(id).style[prop]=val; } }
+function setClass(id, cls, on){ const k = id+'#'+cls; if(hudCache[k]!==on){ hudCache[k]=on; $(id).classList.toggle(cls, on); } }
 function showToast(msg, dur){
-  const el = document.getElementById('toast');
+  const el = $('toast');
   if(!el) return;
   el.textContent = msg;
   el.classList.add('show');
@@ -137,45 +129,33 @@ function showToast(msg, dur){
   el._t = setTimeout(()=>{ el.classList.remove('show'); }, dur || 2000);
 }
 function updateHUD(){
-  const crouchEl = document.getElementById('crouchInd');
-  if(crouchEl) crouchEl.classList.toggle('show', crouching);
-  const h = Math.max(0,Math.round(state.health));
-  const s = Math.max(0,Math.round(state.stamina));
-  document.getElementById('healthFill').style.transform = 'scaleX('+(h/Math.max(1, getMaxHealth()))+')';
-  document.getElementById('stamFill').style.transform = 'scaleX('+(s/100)+')';
-  setNum('healthNum', h);
+  hudDirty = false;
+  const maxH = getMaxHealth(), maxS = getMaxStamina();
+  setStyle('healthFill', 'transform', 'scaleX('+(Math.max(0,state.health)/maxH).toFixed(3)+')');
+  setStyle('stamFill', 'transform', 'scaleX('+(Math.max(0,state.stamina)/maxS).toFixed(3)+')');
+  setClass('stamFill', 'out', staminaLockout);
+  setNum('healthNum', Math.max(0,Math.round(state.health)));
   setNum('wave', state.wave);
   setNum('points', state.points);
   setNum('kills', state.kills);
   setNum('headshots', state.headshots);
-  setNum('zombiesLeft', zombies.filter(z=>z.alive).length + (state.boss && state.boss.alive ? 1 : 0));
-  const mag = Math.floor(mags[activeWeapon]);
-  const cap = Math.floor((wbGet(activeWeapon).extMag ? Math.ceil(MAGS[activeWeapon]*1.3) : MAGS[activeWeapon]) + getMagSizeBonus());
+  let left = spawnQueue.length;
+  for(const z of zombies) if(z.alive) left++;
+  if(state.boss && state.boss.alive) left++;
+  setNum('zombiesLeft', left);
+  const w = activeWeapon;
+  const mag = Math.floor(mags[w]), cap = magCap(w);
   setNum('mag', mag);
-  // Force the reserve onto the DOM as a whole integer (bypass cache so it is always visible)
-  const _resVal = Math.floor(Math.max(0, reserves[activeWeapon]));
-  const _resEl = document.getElementById('reserve');
-  if(_resEl && _resEl.textContent !== String(_resVal)) _resEl.textContent = _resVal;
-  hudCache['reserve'] = _resVal;
-  const ammoEl = document.getElementById('ammo');
-  const wnames = {pistol:'Pistol',smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',doubleShotgun:'DB Shotgun',rpg:'RPG-7'};
-  const wnameEl = document.getElementById('weaponName');
-  const _wname = wnames[activeWeapon] || activeWeapon;
-  if(wnameEl && wnameEl.textContent !== _wname) wnameEl.textContent = _wname;
-  if(mag <= cap*0.25) ammoEl.classList.add('low'); else ammoEl.classList.remove('low');
-  // Show empty state if no ammo at all
-  if(mag <= 0 && reserves[activeWeapon] <= 0) ammoEl.classList.add('empty');
-  else ammoEl.classList.remove('empty');
-  
-  // RPG reload indicator
-  const rpgReloadEl = document.getElementById('rpgReload');
-  if(rpgReloadEl){
-    if(activeWeapon === 'rpg' && state.rpgReloading){
-      rpgReloadEl.classList.add('show');
-      const progress = Math.min(1, state.rpgReloadT / state.rpgReloadDur);
-      rpgReloadEl.querySelector('.rpg-reload-fill').style.transform = `scaleX(${progress})`;
-    } else {
-      rpgReloadEl.classList.remove('show');
-    }
+  setNum('reserve', Math.floor(Math.max(0, reserves[w])));
+  setNum('weaponName', weaponName(w));
+  setClass('ammo', 'low', mag <= cap*0.25);
+  setClass('ammo', 'empty', mag <= 0 && reserves[w] <= 0);
+  setClass('crouchInd', 'show', crouching);
+  // RPG / regular reload bar
+  const showReload = (w === 'rpg' && state.rpgReloading) || state.reloading;
+  setClass('rpgReload', 'show', showReload);
+  if(showReload){
+    const p = w === 'rpg' && state.rpgReloading ? state.rpgReloadT / state.rpgReloadDur : state.reloadT / state.reloadDur;
+    setStyle('rpgReloadFill', 'transform', 'scaleX('+Math.min(1, p).toFixed(2)+')');
   }
 }

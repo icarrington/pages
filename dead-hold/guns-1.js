@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: gun materials and models: pistol, SMG, shotgun, double-barrel shotgun, rifle
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ WEAPON ============================ */
@@ -9,12 +9,10 @@ const gun = new THREE.Group();
 const gunMetal = new THREE.MeshLambertMaterial({color:0x3a3a3a});
 const gunDark = new THREE.MeshLambertMaterial({color:0x2a2a2a});
 const gunWood = new THREE.MeshLambertMaterial({color:0x6a4a2a});
-const gunOlive = new THREE.MeshLambertMaterial({color:0x5a3a1a});
 const gunBlack = new THREE.MeshLambertMaterial({color:0x2a2a2a});
 const gunLight = new THREE.MeshLambertMaterial({color:0x4a4a4a});
 const gunSilver = new THREE.MeshLambertMaterial({color:0x8a8a8a});
 const gunGold = new THREE.MeshLambertMaterial({color:0x8a7a4a});
-const gunTan = new THREE.MeshLambertMaterial({color:0x7a6a4a});
 const gunDarkOlive = new THREE.MeshLambertMaterial({color:0x3a4a2a});
 /* Polished steel for M4 iron sights: a subtle metallic sheen so the posts read
    clearly against the dark receiver (slight emissive lift + lighter base). */

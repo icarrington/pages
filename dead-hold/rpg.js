@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: RPG rockets, explosions and rocket jumping
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ RPG ROCKET SYSTEM ============================ */
@@ -100,95 +100,82 @@ function playRPGExplosion(){
   src.start(t); src.stop(t + 0.3);
 }
 
+// One explosion light that stays in the scene and is simply turned up and down
+// (adding a new light per explosion made every material recompile = a hitch on each blast).
+const rpgExplosionLight = new THREE.PointLight(0xffaa33, 0, 14);
+scene.add(rpgExplosionLight);
+const RPG_RADIUS = 7;        // zombies inside this take splash damage
+const RPG_SELF_RADIUS = 4.5; // you only get hurt / launched when this close
+const RPG_DMG = 160;
+
 function rpgExplode(pos, firedByPlayer, rocketVel){
   playRPGExplosion();
-  // Screen shake
-  state.recoil = Math.max(state.recoil, 3.0);
-  // Explosion visual
+  state.recoil = Math.max(state.recoil, 3.0); // screen kick
+  if(typeof padRumble === 'function'){
+    const d = pos.distanceTo(player.pos);
+    padRumble(Math.max(0.2, 1 - d/25), Math.max(0.1, 0.8 - d/25), 260);
+  }
   const exp = new THREE.Mesh(rpgExplosionGeo, rpgExplosionMat.clone());
   exp.position.copy(pos);
   scene.add(exp);
   const glow = new THREE.Mesh(rpgExplosionGlowGeo, rpgExplosionGlowMat.clone());
   glow.position.copy(pos);
   scene.add(glow);
-  const light = new THREE.PointLight(0xffaa33, 3, 12);
-  light.position.copy(pos);
-  scene.add(light);
-  const expObj = {mesh: exp, glow, light, age: 0, maxAge: 0.5};
-  rpgExplosions.push(expObj);
+  rpgExplosionLight.position.copy(pos);
+  rpgExplosionLight.intensity = 3;
+  rpgExplosions.push({mesh: exp, glow, age: 0, maxAge: 0.5});
 
-  // Area damage to zombies
-  const RADIUS = 10;
-  const BASE_DMG = 150;
-  for(const z of zombies){
+  // Splash damage to zombies and the boss: full at the centre, half at the edge
+  let hitAny = false;
+  const targets = zombies.slice();
+  if(state.boss && state.boss.alive) targets.push(state.boss);
+  for(const z of targets){
     if(!z.alive) continue;
-    const dz = z.group.position.clone().sub(pos);
-    const dist = dz.length();
-    if(dist < RADIUS){
-      const falloff = 1 - (dist / RADIUS) * 0.5; // 1.0 at center, 0.5 at edge
-      const dmg = BASE_DMG * falloff * getDamageMultiplier();
-      z.hp -= dmg;
+    const dist = z.group.position.distanceTo(pos);
+    if(dist < RPG_RADIUS){
+      const falloff = 1 - (dist / RPG_RADIUS) * 0.5;
       z.flash = 0.15;
-      showHitmarker(false);
-      playHit();
-      if(z.hp <= 0) killZombie(z, false);
+      state.points += 5;
+      hitAny = true;
+      damageZombie(z, RPG_DMG * falloff * getDamageMultiplier(), false);
     }
   }
-  // Boss damage
-  if(state.boss && state.boss.alive){
-    const db = state.boss.group.position.clone().sub(pos);
-    const dist = db.length();
-    if(dist < RADIUS){
-      const falloff = 1 - (dist / RADIUS) * 0.5;
-      const dmg = BASE_DMG * falloff * getDamageMultiplier();
-      state.boss.hp -= dmg;
-      state.boss.flash = 0.15;
-      updateBossBar(true);
-      if(state.boss.hp <= 0) killZombie(state.boss, false);
-    }
-  }
+  if(hitAny){ state.shotsHit++; showHitmarker(false); playHit(); }
 
   // Player self-damage and knockback (rocket-jump friendly)
   if(firedByPlayer){
-    const playerPos = player.pos;
-    const toPlayer = playerPos.clone().sub(pos);
+    const toPlayer = player.pos.clone().sub(pos);
+    toPlayer.y = Math.max(0, toPlayer.y - EYE*0.5); // measure from the body, not the eyes
     const distToPlayer = toPlayer.length();
-    if(distToPlayer < RADIUS && distToPlayer > 0.01){
-      const falloff = 1 - (distToPlayer / RADIUS) * 0.5;
-      // Self-damage: 40% of normal
-      const selfDmg = BASE_DMG * falloff * 0.4;
-      damagePlayer(selfDmg);
-
-      // Knockback: impulse follows rocket trajectory direction
-      const dirToPlayer = toPlayer.clone().normalize();
-      
-      // Use rocket velocity direction for main impulse (if provided)
-      let impulseDir;
-      if(rocketVel && rocketVel.lengthSq() > 0.001){
-        impulseDir = rocketVel.clone().normalize();
-      } else {
-        // Fallback: straight up if no valid rocket direction
-        impulseDir = new THREE.Vector3(0, 1, 0);
-      }
-      
-      // Main impulse: directional boost along rocket trajectory (reduced ~50% for weaker recoil)
-      const mainImpulse = 18.0 * 0.75 * 1.5 * 0.5 * falloff;
+    if(distToPlayer < RPG_SELF_RADIUS){
+      const falloff = 1 - (distToPlayer / RPG_SELF_RADIUS) * 0.5;
+      damagePlayer(RPG_DMG * falloff * 0.25);
+      // Main impulse along the rocket's direction, plus a little push away from the blast
+      const impulseDir = (rocketVel && rocketVel.lengthSq() > 0.001) ? rocketVel.clone().normalize() : new THREE.Vector3(0,1,0);
+      const mainImpulse = 6.75 * falloff;
       player.vel.addScaledVector(impulseDir, mainImpulse);
       player.grounded = false;
-      // Set rocket jump state (3 seconds of enhanced air control)
-      state.rocketJumpT = 3.0;
-
-      // Radial component: reduced to 15% of main impulse, push away from blast center (trajectory dominates)
-      const radialImpulse = mainImpulse * 0.15;
-      const radialDir = new THREE.Vector3(dirToPlayer.x, 0, dirToPlayer.z).normalize();
-      player.vel.x += radialDir.x * radialImpulse;
-      player.vel.z += radialDir.z * radialImpulse;
+      state.rocketJumpT = 3.0; // 3 seconds of boosted air control
+      const flat = new THREE.Vector3(toPlayer.x, 0, toPlayer.z);
+      if(flat.lengthSq() > 1e-4){
+        flat.normalize();
+        player.vel.x += flat.x * mainImpulse * 0.15;
+        player.vel.z += flat.z * mainImpulse * 0.15;
+      }
     }
   }
 }
 
 const rpgExplosions = [];
 
+// Rockets also burst on trees and bunkers (anything taller than the rocket's height above the ground)
+function hitsSolid(p){
+  const gy = terrainHeight(p.x, p.z);
+  for(const c of colliders){
+    if(p.x > c.minX && p.x < c.maxX && p.z > c.minZ && p.z < c.maxZ && p.y - gy < c.height) return true;
+  }
+  return false;
+}
 function updateRPGRockets(dt){
   // Update rockets
   for(let i = rpgRockets.length - 1; i >= 0; i--){
@@ -203,7 +190,7 @@ function updateRPGRockets(dt){
     for(const z of zombies){
       if(!z.alive) continue;
       const d = r.pos.distanceTo(z.group.position);
-      if(d < 0.8){
+      if(d < 0.8 || (Math.hypot(r.pos.x-z.group.position.x, r.pos.z-z.group.position.z) < 0.5 && r.pos.y > z.group.position.y && r.pos.y < z.group.position.y + 1.3)){
         rpgExplode(r.pos.clone(), r.firedByPlayer, r.vel);
         hit = true;
         break;
@@ -212,15 +199,16 @@ function updateRPGRockets(dt){
     // Check collision with boss
     if(!hit && state.boss && state.boss.alive){
       const d = r.pos.distanceTo(state.boss.group.position);
-      if(d < 1.2){
-        rpgExplode(r.pos.clone(), r.firedByPlayer);
+      if(d < 1.2 || (Math.hypot(r.pos.x-state.boss.group.position.x, r.pos.z-state.boss.group.position.z) < 0.9 && r.pos.y > state.boss.group.position.y && r.pos.y < state.boss.group.position.y + 2.1)){
+        rpgExplode(r.pos.clone(), r.firedByPlayer, r.vel);
         hit = true;
       }
     }
     // Check ground / world bounds
     if(!hit){
-      if(r.pos.y < 0.1 || Math.abs(r.pos.x) > 50 || Math.abs(r.pos.z) > 50 || r.age > 5){
-        rpgExplode(r.pos.clone(), r.firedByPlayer);
+      // hit the hills (the old check used y=0, so rockets sailed through high ground)
+      if(r.pos.y < terrainHeight(r.pos.x, r.pos.z) + 0.1 || hitsSolid(r.pos) || Math.abs(r.pos.x) > ARENA+4 || Math.abs(r.pos.z) > ARENA+4 || r.age > 5){
+        rpgExplode(r.pos.clone(), r.firedByPlayer, r.vel);
         hit = true;
       }
     }
@@ -237,11 +225,9 @@ function updateRPGRockets(dt){
     if(t >= 1){
       scene.remove(e.mesh);
       scene.remove(e.glow);
-      scene.remove(e.light);
-      e.mesh.geometry.dispose();
-      e.mesh.material.dispose();
-      e.glow.geometry.dispose();
+      e.mesh.material.dispose();  // the geometry is shared, only the per-blast material is freed
       e.glow.material.dispose();
+      if(!rpgExplosions.some(o => o !== e)) rpgExplosionLight.intensity = 0;
       rpgExplosions.splice(i, 1);
       continue;
     }
@@ -250,6 +236,6 @@ function updateRPGRockets(dt){
     e.glow.scale.setScalar(scale * 1.2);
     e.mesh.material.opacity = 0.9 * (1 - t);
     e.glow.material.opacity = 0.5 * (1 - t);
-    e.light.intensity = 3 * (1 - t);
+    rpgExplosionLight.intensity = 3 * (1 - t);
   }
 }

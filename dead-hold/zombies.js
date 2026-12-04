@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: zombie models, waves, spawning, death effects, zombie AI (updateZombies) and beacons
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ ZOMBIE FACTORY ============================ */
@@ -13,18 +13,21 @@ const geoEye  = new THREE.BoxGeometry(0.06,0.06,0.06);
 
 const zBodyMat = new THREE.MeshLambertMaterial({color:0x4a5a3a});
 const zHeadMat = new THREE.MeshLambertMaterial({color:0x5a6a48});
+const zRunnerBodyMat = new THREE.MeshLambertMaterial({color:0x6a3a32});
 const zArmMat  = new THREE.MeshLambertMaterial({color:0x42523a});
 const zEyeMat  = new THREE.MeshLambertMaterial({color:0x330000, emissive:0xff2a1e, emissiveIntensity:2.2});
 
-function makeZombie(){
+function makeZombie(runner){
   const g = new THREE.Group();
-  const bodyMat = zBodyMat;
-  const headMat = zHeadMat;
+  // Body and head get their own material copy so the hit flash only lights up
+  // the zombie that was shot (they used to share one material, so all of them flashed).
+  const bodyMat = (runner ? zRunnerBodyMat : zBodyMat).clone();
+  const headMat = zHeadMat.clone();
   const armMat  = zArmMat;
   const eyeMat  = zEyeMat;
 
-  const body = new THREE.Mesh(geoBody, bodyMat); body.position.y=0.45; body.castShadow=true; g.add(body);
-  const head = new THREE.Mesh(geoHead, headMat); head.position.y=1.05; head.castShadow=true; g.add(head);
+  const body = new THREE.Mesh(geoBody, bodyMat); body.position.y=0.45; g.add(body);
+  const head = new THREE.Mesh(geoHead, headMat); head.position.y=1.05; g.add(head);
   const e1 = new THREE.Mesh(geoEye, eyeMat); e1.position.set(-0.08,1.08,0.16); g.add(e1);
   const e2 = new THREE.Mesh(geoEye, eyeMat); e2.position.set(0.08,1.08,0.16); g.add(e2);
   const aL = new THREE.Mesh(geoArm, armMat); aL.position.set(-0.4,0.6,0.1); aL.rotation.x=-0.5; g.add(aL);
@@ -34,47 +37,52 @@ function makeZombie(){
   return {group:g, body, head, aL, aR, lL, lR, bodyMat, headMat, armMat, eyeMat};
 }
 
-
 function killZombie(z, isHead){
+  if(!z.alive) return;
   z.alive = false;
   z.dying = true; z.deathT = 0;
   state.kills++;
-  const pointMult = getPointMultiplier() * getDamageMultiplier();
-  state.points += Math.floor(60 * pointMult);
-  if(isHead){ state.headshots++; state.points += Math.floor(100 * pointMult * getHeadshotMultiplier()); }
-  state.lastKillTime = state.seconds; // reset the 2-minute no-kill beacon timer
+  const pm = getPointMultiplier();
+  state.points += Math.floor(60 * pm);
+  if(isHead){ state.headshots++; state.points += Math.floor(90 * pm); }
+  state.lastKillTime = state.seconds;
+  const heal = getKillHeal();
+  if(heal > 0) state.health = Math.min(getMaxHealth(), state.health + heal);
   if(z.boss){
-    state.points += 500 + 25*(state.wave/5);
+    state.points += Math.floor((500 + 125*Math.floor(state.wave/5)) * pm);
     spawnParticleBurst(z.group.position, true);
     playThud();
+    if(typeof padRumble === 'function') padRumble(1, 1, 450);
+    showToast('BOSS DOWN', 2200);
   } else {
     spawnParticleBurst(z.group.position);
-    playHit();
-  
   }
-  updateHUD();
+  hudDirty = true;
 }
 
 /* ============================ WAVES ============================ */
+// Difficulty curve: zombies get ~10% more health per wave and steadily faster,
+// but their speed is capped below your sprint speed so you can always break away.
+function waveZombieHp(n){ return Math.round(100 * (1 + 0.10*(n-1))); }
+function waveZombieSpeed(n){ return Math.min(4.6, 2.3 + 0.16*(n-1)); }
+function waveRunnerChance(n){ return n < 4 ? 0 : Math.min(0.3, 0.08 + 0.02*(n-4)); }
+function waveZombieDamage(n){ return 1 + 0.03*(n-1); }
+const WAVE_GAP = 12; // seconds between waves (skippable)
+
 function startWave(n){
   state.wave = n;
+  state.waveGap = 0;
+  state.spawnT = 0;
   const count = 5 + n * 3;
-  const speed = (2.4 + n * 0.30) * getZombieSlowMultiplier() * 0.82; // Slightly slower (18% reduction)
-  const playerX = player.pos.x;
-  const playerZ = player.pos.z;
+  const hp = waveZombieHp(n);
+  const speed = waveZombieSpeed(n);
+  const runnerP = waveRunnerChance(n);
   for(let i=0;i<count;i++){
-    // Spawn at random position 15-30 units from player
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 15 + Math.random() * 15;
-    let x = playerX + Math.cos(angle) * dist;
-    let z = playerZ + Math.sin(angle) * dist;
-    // Clamp to arena bounds (±60)
-    x = Math.max(-58, Math.min(58, x));
-    z = Math.max(-58, Math.min(58, z));
+    const runner = Math.random() < runnerP;
     spawnQueue.push({
-      x, z,
-      speed: speed * (0.9 + Math.random() * 0.25),
-      hp: 100
+      speed: speed * (runner ? 1.35 : 1),
+      hp: Math.round(hp * (runner ? 0.75 : 1)),
+      runner
     });
   }
   showBanner('WAVE ' + n);
@@ -84,7 +92,21 @@ function startWave(n){
     state.bossSpawnT = 1.0;
     showBanner('⚠ BOSS INCOMING', true);
   }
-  updateHUD();
+  // Start-of-wave upgrades: Field Medic heal and Starting Ammo spare magazines
+  const medic = getWaveHeal();
+  if(medic > 0 && n > 1) state.health = Math.min(getMaxHealth(), state.health + getMaxHealth()*medic);
+  const spare = getStartAmmoBonus();
+  if(spare > 0 && n > 1){
+    for(const w of ownedWeapons) reserves[w] += WEAPONS[w].mag * spare;
+    updateWeaponSlots();
+  }
+  hudDirty = true;
+}
+// Skip the rest of the countdown between waves
+function skipWaveGap(){
+  if(state.running && state.waveGap > 0.5 && zombies.length===0 && spawnQueue.length===0 && !state.boss){
+    state.waveGap = 0.01;
+  }
 }
 function showBanner(text, boss){
   const el = document.getElementById('waveBanner');
@@ -94,30 +116,48 @@ function showBanner(text, boss){
 }
 
 /* ============================ SPAWN / UPDATE ZOMBIES ============================ */
+// Pull zombies out of the queue a few at a time so a wave streams in instead of popping in at once.
+function updateSpawning(dt){
+  if(!spawnQueue.length) return;
+  state.spawnT -= dt;
+  if(state.spawnT > 0) return;
+  let alive = 0;
+  for(const z of zombies) if(z.alive) alive++;
+  if(alive >= MAX_ZOMBIES) return;
+  spawnZombie(spawnQueue.shift());
+  state.spawnT = Math.max(0.12, 0.35 - state.wave*0.012);
+}
+// A spawn point 15-30m from the player that isn't inside scenery
+function findSpawnPoint(){
+  for(let tries=0; tries<12; tries++){
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 15 + Math.random() * 15;
+    const x = Math.max(-ARENA+2, Math.min(ARENA-2, player.pos.x + Math.cos(angle) * dist));
+    const z = Math.max(-ARENA+2, Math.min(ARENA-2, player.pos.z + Math.sin(angle) * dist));
+    if(!zombieBlocked(x, z, 0.6) && Math.hypot(x-player.pos.x, z-player.pos.z) > 10) return {x, z};
+  }
+  return {x: player.pos.x > 0 ? -ARENA+4 : ARENA-4, z: player.pos.z > 0 ? -ARENA+4 : ARENA-4};
+}
 function spawnZombie(data){
-  if(zombies.length >= 20) return;
-  const z = makeZombie();
-  z.group.position.set(data.x, terrainHeight(data.x, data.z), data.z);
-  z.speed = data.speed;
-  z.hp = data.hp;
+  data = data || {};
+  const p = (data.x !== undefined) ? data : findSpawnPoint();
+  const z = makeZombie(!!data.runner);
+  z.group.position.set(p.x, terrainHeight(p.x, p.z), p.z);
+  z.group.userData.zombie = z;
+  z.speed = data.speed || waveZombieSpeed(state.wave || 1);
+  z.hp = data.hp || waveZombieHp(state.wave || 1);
+  z.maxHp = z.hp;
+  z.runner = !!data.runner;
   z.alive = true; z.dying = false; z.deathT = 0;
   z.flash = 0;
-  z.attackCd = 0;
+  z.attackCd = 0.4;
   z.bobPhase = Math.random()*Math.PI*2;
-  // Obstacle-avoidance / stuck-detection state
-  z.lastX = data.x; z.lastZ = data.z;
-  z.movedDist = 0;
-  z.stuckTimer = 0;
+  z.speedVar = 0.85 + Math.random()*0.35;   // per-zombie variety (0.85-1.2)
   z.detourTimer = 0;
   z.detourDir = Math.random() < 0.5 ? 1 : -1;
-  z.speedVar = 0.85 + Math.random()*0.5; // per-zombie speed variance (0.85-1.35)
-  // Initialize anti-stuck tracking
-  z.lastMoveTime = state.seconds;
-  z.lastPos = {x: data.x, z: data.z};
-  // Face the player immediately so they start moving toward the player
-  const dx = player.pos.x - data.x;
-  const dz = player.pos.z - data.z;
-  z.group.rotation.y = Math.atan2(dx, dz);
+  z.track = {t: state.seconds, x: p.x, z: p.z, dist: 0};
+  z.group.rotation.y = Math.atan2(player.pos.x - p.x, player.pos.z - p.z);
+  if(z.runner){ z.group.scale.set(0.92, 0.92, 0.92); }
   scene.add(z.group);
   zombies.push(z);
 }
@@ -125,8 +165,8 @@ function removeZombie(z){
   const idx = zombies.indexOf(z);
   if(idx>=0) zombies.splice(idx,1);
   scene.remove(z.group);
+  z.bodyMat.dispose(); z.headMat.dispose();
 }
-
 
 /* ---- death particle burst (pooled) ---- */
 const P_MAX = 40;
@@ -134,12 +174,10 @@ const pGeo = new THREE.BoxGeometry(0.08,0.08,0.08);
 const pMat = new THREE.MeshBasicMaterial({color:0x6b8a4a});
 const pMatRed = new THREE.MeshBasicMaterial({color:0xff3b2f});
 const particles = [];
-// Beacon pool (created lazily in the loop, declared here for closure)
-let _beaconPool = null, _beaconCylGeo = null, _beaconCylMat = null, _beaconSpriteMat = null, _beaconLightMat = null;
 for(let i=0;i<P_MAX;i++){
   const m = new THREE.Mesh(pGeo, pMat);
   m.visible = false; scene.add(m);
-  particles.push({m, vel:new THREE.Vector3(), life:0});
+  particles.push({m, vel:new THREE.Vector3(), life:0, floor:0});
 }
 function spawnParticleBurst(pos, red){
   let n = 0;
@@ -148,6 +186,7 @@ function spawnParticleBurst(pos, red){
     p.m.visible = true;
     p.m.material = red ? pMatRed : pMat;
     p.m.position.copy(pos); p.m.position.y += 0.8;
+    p.floor = terrainHeight(pos.x, pos.z) + 0.04;
     p.vel.set((Math.random()-0.5)*4, Math.random()*4+1, (Math.random()-0.5)*4);
     p.life = 0.5 + Math.random()*0.3;
     if(++n>=10) break;
@@ -160,15 +199,13 @@ function updateParticles(dt){
     if(p.life<=0){ p.m.visible=false; continue; }
     p.vel.y -= 9*dt;
     p.m.position.addScaledVector(p.vel, dt);
-    if(p.m.position.y<0.04) p.m.position.y=0.04;
+    if(p.m.position.y<p.floor) p.m.position.y=p.floor;
   }
 }
-
 
 /* ============================ ZOMBIE AI ============================ */
 // Called every frame from loop() in main.js: movement, pathing, anti-stuck, attacks, death animation.
 function updateZombies(dt){
-  const toRemove = [];
   for(let zi = zombies.length - 1; zi >= 0; zi--){
     const z = zombies[zi];
     if(z.dying){
@@ -176,108 +213,82 @@ function updateZombies(dt){
       const p = Math.min(1, z.deathT/0.6);
       z.group.rotation.x = p*Math.PI/2;
       z.group.position.y = terrainHeight(z.group.position.x, z.group.position.z) - p*0.4;
-      if(p>=1) toRemove.push(z);
+      if(p>=1) removeZombie(z);
       continue;
     }
     if(!z.alive) continue;
-    
-    // Flash effect
+
+    // Hit flash (only on this zombie's own materials)
     if(z.flash>0){
       z.flash -= dt;
       const f = Math.max(0, z.flash/0.08);
       z.bodyMat.emissive.setRGB(f, f*0.2, f*0.1);
       z.headMat.emissive.setRGB(f, f*0.2, f*0.1);
-    } else {
+    } else if(z.bodyMat.emissive.r !== 0){
       z.bodyMat.emissive.setRGB(0,0,0);
       z.headMat.emissive.setRGB(0,0,0);
     }
-    
-    // Calculate direction to player (real-time tracking every frame)
-    const dx = player.pos.x - z.group.position.x;
-    const dz = player.pos.z - z.group.position.z;
+
+    const pos = z.group.position;
+    const dx = player.pos.x - pos.x;
+    const dz = player.pos.z - pos.z;
     const dist = Math.hypot(dx,dz);
-    
-    // Face the player
     z.group.rotation.y = Math.atan2(dx,dz);
-    
+
     if(dist > 0.9){
-      // Moderate speed: faster than walking, slower than sprint
-      const speed = (z.speed || 3.0) * (z.speedVar || 1.0);
-      const step = speed * dt;
-      
-      // Unit direction toward player
+      const step = z.speed * z.speedVar * getZombieSlowMultiplier() * dt;
       const ux = dx/dist, uz = dz/dist;
-      
-      // Perpendicular direction (left of facing)
-      const px = -uz, pz = ux;
-      
-      // Initialize anti-stuck state if not present
-      if(!z._detourTimer) z._detourTimer = 0;
-      if(!z._detourDir) z._detourDir = 1;
-      if(!z._moveTrack) z._moveTrack = {t: state.seconds, x: z.group.position.x, z: z.group.position.z, dist: 0};
-      
-      // Determine movement direction
+      const px = -uz, pz = ux;          // perpendicular (left of facing)
       let dirX = ux, dirZ = uz;
-      
-      // If in detour mode, steer 0.35 toward player + 0.9 perpendicular (signed by detourDir)
-      if(z._detourTimer > 0){
-        z._detourTimer -= dt;
-        dirX = ux * 0.35 + px * z._detourDir * 0.9;
-        dirZ = uz * 0.35 + pz * z._detourDir * 0.9;
-        const dl = Math.hypot(dirX, dirZ) || 1;
-        dirX /= dl; dirZ /= dl;
+      // Detour: steer mostly sideways for a moment after getting stuck
+      if(z.detourTimer > 0){
+        z.detourTimer -= dt;
+        dirX = ux * 0.35 + px * z.detourDir * 0.9;
+        dirZ = uz * 0.35 + pz * z.detourDir * 0.9;
       }
-      
-      // Attempt movement with collision sliding
-      const nx = z.group.position.x + dirX * step;
-      const nz = z.group.position.z + dirZ * step;
-      
-      let moved = false;
+      // Separation: push away from zombies that are too close so they don't stack into one blob
+      for(const o of zombies){
+        if(o === z || !o.alive) continue;
+        const ox = pos.x - o.group.position.x, oz = pos.z - o.group.position.z;
+        const d2 = ox*ox + oz*oz;
+        if(d2 < 0.81 && d2 > 1e-6){ const d = Math.sqrt(d2); dirX += ox/d * (0.9-d) * 1.6; dirZ += oz/d * (0.9-d) * 1.6; }
+      }
+      const dl = Math.hypot(dirX, dirZ) || 1;
+      dirX /= dl; dirZ /= dl;
+
+      const nx = pos.x + dirX * step;
+      const nz = pos.z + dirZ * step;
       if(!zombieBlocked(nx, nz)){
-        z.group.position.x = nx;
-        z.group.position.z = nz;
-        moved = true;
+        pos.x = nx; pos.z = nz;
       } else {
-        // 4-way fallback: pure perp, opposite perp, x-only, z-only
-        const candidates = [
-          [z.group.position.x + px * step, z.group.position.z + pz * step],
-          [z.group.position.x - px * step, z.group.position.z - pz * step],
-          [z.group.position.x + dirX * step, z.group.position.z],
-          [z.group.position.x, z.group.position.z + dirZ * step]
+        // slide: perpendicular either way, then x-only, then z-only
+        const cands = [
+          [pos.x + px * z.detourDir * step, pos.z + pz * z.detourDir * step],
+          [pos.x - px * z.detourDir * step, pos.z - pz * z.detourDir * step],
+          [pos.x + dirX * step, pos.z],
+          [pos.x, pos.z + dirZ * step]
         ];
-        for(let ci = 0; ci < candidates.length; ci++){
-          if(!zombieBlocked(candidates[ci][0], candidates[ci][1])){
-            z.group.position.x = candidates[ci][0];
-            z.group.position.z = candidates[ci][1];
-            moved = true;
-            break;
-          }
+        for(const c of cands){
+          if(!zombieBlocked(c[0], c[1])){ pos.x = c[0]; pos.z = c[1]; break; }
         }
       }
-      
-      // Update movement tracking
-      const actualDist = Math.hypot(z.group.position.x - z._moveTrack.x, z.group.position.z - z._moveTrack.z);
-      z._moveTrack.dist += actualDist;
-      z._moveTrack.x = z.group.position.x;
-      z._moveTrack.z = z.group.position.z;
-      
-      // Anti-stuck: every 0.5s, if movedDist < 0.12 (barely moved), trigger detour
-      const elapsed = state.seconds - z._moveTrack.t;
-      if(elapsed >= 0.5){
-        if(z._moveTrack.dist < 0.12){
-          z._detourTimer = 1.0;
-          z._detourDir = Math.random() < 0.5 ? 1 : -1;
+
+      // Anti-stuck: every 0.5s, if it barely moved, take a detour
+      const tr = z.track;
+      tr.dist += Math.hypot(pos.x - tr.x, pos.z - tr.z);
+      tr.x = pos.x; tr.z = pos.z;
+      if(state.seconds - tr.t >= 0.5){
+        if(tr.dist < 0.12 * (z.speed/2.3)){
+          z.detourTimer = 1.0;
+          z.detourDir = Math.random() < 0.5 ? 1 : -1;
         }
-        z._moveTrack.t = state.seconds;
-        z._moveTrack.dist = 0;
+        tr.t = state.seconds;
+        tr.dist = 0;
       }
-      
-      // Update zombie Y position to follow terrain
-      z.group.position.y = terrainHeight(z.group.position.x, z.group.position.z);
-      
-      // Bob animation (relative to terrain height)
-      z.bobPhase += dt*6;
-      z.group.position.y = terrainHeight(z.group.position.x, z.group.position.z) + Math.abs(Math.sin(z.bobPhase))*0.06;
+
+      // Walk bob on top of the terrain
+      z.bobPhase += dt * (z.runner ? 9 : 6);
+      pos.y = terrainHeight(pos.x, pos.z) + Math.abs(Math.sin(z.bobPhase))*0.06;
       z.aL.rotation.x = -0.5 + Math.sin(z.bobPhase)*0.2;
       z.aR.rotation.x = -0.5 - Math.sin(z.bobPhase)*0.2;
     } else {
@@ -287,68 +298,39 @@ function updateZombies(dt){
       z.aR.rotation.x = -1.2;
       if(z.attackCd<=0){
         z.attackCd = 0.6 + Math.random()*0.3;
-        damagePlayer(12 + Math.floor(Math.random()*10));
+        damagePlayer((10 + Math.random()*8) * waveZombieDamage(state.wave));
       }
     }
   }
-  for(const z of toRemove) removeZombie(z);
-
-
-
 }
 
 /* ============================ ZOMBIE BEACONS ============================ */
-// Called every frame from loop(): tall beams over the last few zombies so they're easy to find.
-function updateZombieBeacons(dt){
-    const _aliveList = zombies.filter(z => z.alive);
-    const _aliveCount = _aliveList.length + (state.boss && state.boss.alive ? 1 : 0);
-    const _noKillBeacon = state.seconds - state.lastKillTime >= 120;
-    // Beacons only on a small subset: show when fewer than 3 remain, or on the
-    // no-kill timer — but cap the number of beacons to at most 2 so that on a
-    // large wave (e.g. wave 6) not every zombie gets a beacon.
-    // Beacons only show when fewer than 3 zombies remain (to help locate the last few)
-    // Do NOT show beacons based on the no-kill timer — that was causing all zombies
-    // to get beacons on large waves like wave 6.
-    const _showBeacons = (_aliveCount > 0 && _aliveCount < 3);
-    const _maxBeacons = 2;
-    // Ensure beacon pool exists (created once)
-    if(!_beaconPool) {
-      _beaconPool = [];
-      _beaconCylGeo = new THREE.CylinderGeometry(0.35, 0.35, 8, 16, 1, true);
-      _beaconCylMat = new THREE.MeshBasicMaterial({color:0xff4422, transparent:true, opacity:0.35, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide});
-      _beaconSpriteMat = new THREE.SpriteMaterial({color:0xff2200, transparent:true, opacity:0.9, blending:THREE.AdditiveBlending, depthWrite:false, depthTest:false});
-      _beaconLightMat = new THREE.PointLight(0xff3311, 3, 12, 2);
-      for(let bi=0; bi<20; bi++){
-        const grp = new THREE.Group();
-        const cyl = new THREE.Mesh(_beaconCylGeo, _beaconCylMat);
-        cyl.position.y = 4;
-        grp.add(cyl);
-        const spr = new THREE.Sprite(_beaconSpriteMat);
-        spr.position.y = 8.2;
-        spr.scale.set(1.2, 1.2, 1);
-        grp.add(spr);
-        const lt = new THREE.PointLight(0xff3311, 3, 12, 2);
-        lt.position.y = 5;
-        grp.add(lt);
-        grp.visible = false;
-        scene.add(grp);
-        _beaconPool.push(grp);
-      }
-    }
-    // Assign beacons to alive zombies (capped at _maxBeacons)
-    const _beaconCount = _showBeacons ? Math.min(_aliveCount, _maxBeacons) : 0;
-    for(let bi=0; bi<_beaconPool.length; bi++){
-      const b = _beaconPool[bi];
-      if(bi < _beaconCount){
-        const target = (bi < _aliveList.length) ? _aliveList[bi] : state.boss;
-        if(target){
-          b.visible = true;
-          b.position.set(target.group.position.x, 0, target.group.position.z);
-        } else {
-          b.visible = false;
-        }
-      } else {
-        b.visible = false;
-      }
-    }
+// Tall beams over the last couple of zombies so they're easy to find.
+// Two pooled beams, no lights: adding/removing lights forced every material to
+// recompile, which caused a stutter right at the end of each wave.
+const BEACONS = [];
+{
+  const geo = new THREE.CylinderGeometry(0.35, 0.35, 8, 16, 1, true);
+  const mat = new THREE.MeshBasicMaterial({color:0xff4422, transparent:true, opacity:0.35, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide});
+  const sprMat = new THREE.SpriteMaterial({color:0xff2200, transparent:true, opacity:0.9, blending:THREE.AdditiveBlending, depthWrite:false, depthTest:false});
+  for(let i=0;i<2;i++){
+    const grp = new THREE.Group();
+    const cyl = new THREE.Mesh(geo, mat); cyl.position.y = 4; grp.add(cyl);
+    const spr = new THREE.Sprite(sprMat); spr.position.y = 8.2; spr.scale.set(1.2, 1.2, 1); grp.add(spr);
+    grp.visible = false;
+    scene.add(grp);
+    BEACONS.push(grp);
+  }
+}
+function updateZombieBeacons(){
+  const targets = [];
+  let alive = 0;
+  for(const z of zombies) if(z.alive){ alive++; if(targets.length < 2) targets.push(z); }
+  if(state.boss && state.boss.alive){ alive++; if(targets.length < 2) targets.push(state.boss); }
+  const show = alive > 0 && alive < 3 && spawnQueue.length === 0;
+  for(let i=0;i<BEACONS.length;i++){
+    const b = BEACONS[i], t = show ? targets[i] : null;
+    b.visible = !!t;
+    if(t) b.position.set(t.group.position.x, t.group.position.y, t.group.position.z);
+  }
 }

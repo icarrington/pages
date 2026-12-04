@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: the boss: model, spawn/removal, health bar, fireballs, boss AI (updateBoss)
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ BOSS ============================ */
@@ -44,13 +44,21 @@ function makeBoss(){
 /* ---- boss spawn / removal ---- */
 function spawnBoss(wave){
   const b = makeBoss();
-  const hp = Math.round((150 + 100*(wave/5)) * 12.0); // Doubled from 6.0x to 12.0x for much tankier boss
-  b.group.position.set(0, terrainHeight(0, -40), -40);
+  const tier = Math.max(1, Math.floor(wave/5));            // 1 at wave 5, 2 at wave 10, ...
+  const hp = 2400 + 1200*(tier-1);
+  // Enter from whichever side of the arena is farthest from the player
+  const spots = [[0,-40],[0,40],[-40,0],[40,0]];
+  let best = spots[0], bestD = -1;
+  for(const s of spots){ const d = Math.hypot(s[0]-player.pos.x, s[1]-player.pos.z); if(d > bestD){ bestD = d; best = s; } }
+  b.group.position.set(best[0], terrainHeight(best[0], best[1]), best[1]);
+  b.group.userData.zombie = b;
+  b.boss = true;
   b.hp = hp; b.maxHp = hp;
   b.alive = true; b.dying = false; b.deathT = 0;
   b.flash = 0; b.attackCd = 0; b.windup = 0; b.bobPhase = 0;
-  b.speed = 0.7 * 1.25;
-  b.lightningCd = 3.0; // Initial cooldown for lightning attack
+  b.speed = Math.min(3.2, 2.0 + 0.2*(tier-1));             // slower than walking, but you have to keep moving
+  b.lightningCd = 3.0; // first fireball after 3s
+  b.lastX = null; b._barHp = -1;
   scene.add(b.group);
   state.boss = b;
   updateBossBar(true);
@@ -67,7 +75,8 @@ function updateBossBar(show){
   if(!show){ bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
   const b = state.boss;
-  if(!b) return;
+  if(!b || b._barHp === b.hp) return;
+  b._barHp = b.hp;
   const p = Math.max(0, b.hp / b.maxHp);
   document.getElementById('bossFill').style.transform = 'scaleX(' + p + ')';
   setNum('bossNum', Math.max(0, Math.round(b.hp)));
@@ -80,56 +89,31 @@ const fireballCoreGeo = new THREE.SphereGeometry(0.16, 20, 20);
 const fireballCoreMat = new THREE.MeshBasicMaterial({color: 0xfff2d0, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false});
 const fireballGlowGeo = new THREE.SphereGeometry(0.30, 20, 20);
 const fireballGlowMat = new THREE.MeshBasicMaterial({color: 0xff5a1e, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false});
-const fireballLightMat = new THREE.PointLight(0xff7a2a, 14.0, 12, 2);
-const flameTex = (function(){
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(32,32,2,32,32,32);
-  grad.addColorStop(0,'rgba(255,240,200,1)');
-  grad.addColorStop(0.35,'rgba(255,150,40,0.9)');
-  grad.addColorStop(0.7,'rgba(255,70,20,0.4)');
-  grad.addColorStop(1,'rgba(255,40,10,0)');
-  g.fillStyle = grad; g.fillRect(0,0,64,64);
-  return new THREE.CanvasTexture(c);
-})();
-const smokeTex = (function(){
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(32,32,2,32,32,32);
-  grad.addColorStop(0,'rgba(90,80,70,0.55)');
-  grad.addColorStop(0.6,'rgba(60,55,50,0.3)');
-  grad.addColorStop(1,'rgba(40,38,35,0)');
-  g.fillStyle = grad; g.fillRect(0,0,64,64);
-  return new THREE.CanvasTexture(c);
-})();
-const flameSpriteMat = new THREE.SpriteMaterial({map: flameTex, color: 0xffb050, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false});
-const smokeSpriteMat = new THREE.SpriteMaterial({map: smokeTex, color: 0x665a50, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false});
 const flameSpriteGeo = new THREE.SphereGeometry(0.12, 8, 8);
 const flameSpriteMat2 = new THREE.MeshBasicMaterial({color: 0xffa030, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false});
 const smokeSpriteGeo = new THREE.SphereGeometry(0.14, 8, 8);
 const smokeSpriteMat2 = new THREE.MeshBasicMaterial({color: 0x554a40, transparent: true, opacity: 0.4, depthWrite: false});
 
 function spawnLightningProjectile(fromPos, toPos){
-  // Fireball: bright core + orange glow + point light + flame/smoke particle trail
+  // Fireball: bright core + orange glow + flame/smoke particle trail
   const proj = new THREE.Group();
 
   const core = new THREE.Mesh(fireballCoreGeo, fireballCoreMat);
   proj.add(core);
   const glow = new THREE.Mesh(fireballGlowGeo, fireballGlowMat);
   proj.add(glow);
-  const light = new THREE.PointLight(0xff7a2a, 14.0, 12, 2);
-  proj.add(light);
+  // (no point light: lights that come and go force every material to recompile = stutter)
 
   // Pre-allocate a small particle pool (flames + smoke) reused every frame
   const trail = [];
   for(let i=0;i<10;i++){
     const m = new THREE.Mesh(flameSpriteGeo, flameSpriteMat2);
-    m.visible = false; proj.add(m);
+    m.visible = false; scene.add(m); // trail lives in world space so it stays behind
     trail.push({m, life: 0, vel: new THREE.Vector3(), isFlame: true, size: 0.8 + Math.random()*0.6});
   }
   for(let i=0;i<8;i++){
     const m = new THREE.Mesh(smokeSpriteGeo, smokeSpriteMat2);
-    m.visible = false; proj.add(m);
+    m.visible = false; scene.add(m); // trail lives in world space so it stays behind
     trail.push({m, life: 0, vel: new THREE.Vector3(), isFlame: false, size: 0.9 + Math.random()*0.8});
   }
 
@@ -152,16 +136,17 @@ function spawnLightningProjectile(fromPos, toPos){
   lightningProjectiles.push(proj);
 }
 
+function removeFireball(p, i){
+  scene.remove(p);
+  for(const t of p.userData.trail) scene.remove(t.m);
+  lightningProjectiles.splice(i, 1);
+}
 function updateLightningProjectiles(dt){
   for(let i = lightningProjectiles.length - 1; i >= 0; i--){
     const p = lightningProjectiles[i];
     p.userData.life -= dt;
 
-    if(p.userData.life <= 0){
-      scene.remove(p);
-      lightningProjectiles.splice(i, 1);
-      continue;
-    }
+    if(p.userData.life <= 0){ removeFireball(p, i); continue; }
 
     // Move projectile
     p.position.addScaledVector(p.userData.vel, dt);
@@ -187,28 +172,24 @@ function updateLightningProjectiles(dt){
       t.life -= dt;
       if(t.life <= 0){ t.m.visible = false; continue; }
       t.m.position.addScaledVector(t.vel, dt);
-      if(t.isFlame){
-        t.m.scale.multiplyScalar(1 - dt*1.5);
-        t.m.material.opacity = Math.max(0, t.life * 3);
-      } else {
-        t.m.scale.multiplyScalar(1 + dt*1.2);
-        t.m.material.opacity = Math.max(0, t.life * 0.8);
-      }
+      // trail pieces share one material, so they fade by shrinking rather than by opacity
+      if(t.isFlame) t.m.scale.multiplyScalar(1 - dt*2.5);
+      else t.m.scale.multiplyScalar(1 + dt*0.6 - (t.life < 0.2 ? dt*4 : 0));
     }
 
     // Check collision with player
-    const distToPlayer = p.position.distanceTo(player.pos);
-    if(distToPlayer < 1.2){
-      damagePlayer(p.userData.damage);
-      scene.remove(p);
-      lightningProjectiles.splice(i, 1);
+    // Hit the player: distance to the body (feet to eyes), not just the eye point
+    const cy = Math.max(player.pos.y - EYE, Math.min(player.pos.y, p.position.y));
+    const distToPlayer = Math.hypot(p.position.x - player.pos.x, p.position.y - cy, p.position.z - player.pos.z);
+    if(distToPlayer < 0.9){
+      damagePlayer(p.userData.damage * waveZombieDamage(state.wave));
+      removeFireball(p, i);
       continue;
     }
 
     // Remove if out of bounds
-    if(Math.abs(p.position.x) > 60 || Math.abs(p.position.z) > 60 || p.position.y < 0 || p.position.y > 30){
-      scene.remove(p);
-      lightningProjectiles.splice(i, 1);
+    if(Math.abs(p.position.x) > ARENA+4 || Math.abs(p.position.z) > ARENA+4 || p.position.y < terrainHeight(p.position.x, p.position.z) || p.position.y > 30){
+      removeFireball(p, i);
     }
   }
 }
@@ -221,7 +202,7 @@ function updateBoss(dt){
     b.deathT += dt;
     const p = Math.min(1, b.deathT/0.9);
     b.group.rotation.x = p*Math.PI/2;
-    b.group.position.y = -p*0.8;
+    b.group.position.y = terrainHeight(b.group.position.x, b.group.position.z) - p*0.8;
     b.group.scale.setScalar(1 - p*0.15);
     if(p>=1) removeBoss();
     return;
@@ -249,7 +230,7 @@ function updateBoss(dt){
     const wp = 1 - Math.max(0,b.windup)/0.6;
     b.aR.rotation.x = -0.4 - wp*1.6;
     if(b.windup<=0){
-      if(dist < 3.2){ damagePlayer(45); }
+      if(dist < 3.2){ damagePlayer(45 * waveZombieDamage(state.wave)); if(typeof padRumble==='function') padRumble(1, 0.8, 300); }
       b.attackCd = 1.2;
     }
   } else {
@@ -292,7 +273,7 @@ function updateBoss(dt){
         if(b.movedDist < 0.12){ b.detourTimer = 1.0; b.detourDir = Math.random()<0.5?1:-1; }
         b.movedDist = 0; b.stuckTimer = 0;
       }
-      const _B = 59.4;
+      const _B = ARENA - 0.6;
       if(b.group.position.x < -_B) b.group.position.x = -_B; else if(b.group.position.x > _B) b.group.position.x = _B;
       if(b.group.position.z < -_B) b.group.position.z = -_B; else if(b.group.position.z > _B) b.group.position.z = _B;
       b.bobPhase += dt*3;
@@ -301,7 +282,9 @@ function updateBoss(dt){
       // Throw lightning if in range and cooldown ready
       if(b.lightningCd <= 0 && dist < 25){
         const fromPos = b.group.position.clone().add(new THREE.Vector3(0, 1.5, 0));
-        const toPos = player.pos.clone();
+        // aim at the chest and lead the target a little, so standing still is punished but strafing works
+        const toPos = player.pos.clone(); toPos.y -= 0.6;
+        toPos.addScaledVector(player.vel, Math.min(0.5, dist/15) * 0.5);
         spawnLightningProjectile(fromPos, toPos);
         b.lightningCd = 3.0 + Math.random() * 2.0; // 3-5 second cooldown
       }

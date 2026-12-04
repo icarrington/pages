@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<!-- page-version: 1795913726 -->
+<!-- page-version: 1796200000 -->
 <!-- page-version (before the split): 1795183816 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>DEAD HOLD</title>
-<link rel="stylesheet" href="style.css?v=1795913726">
+<link rel="stylesheet" href="style.css?v=1796200000">
 </head>
-<body>
+<body data-input="kbm">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <canvas id="game"></canvas>
 
@@ -20,8 +20,10 @@
   <div class="tbtn" id="btnReload">RELOAD</div>
   <div class="tbtn" id="btnDash">DASH</div>
   <div class="tbtn" id="btnScope">SCOPE</div>
-  <div class="tbtn" id="btnWorkbench">WORKBENCH <span class="gp-btn-icon">B</span></div>
+  <div class="tbtn" id="btnWorkbench">BENCH</div>
   <div class="tbtn" id="btnCycle">CYCLE</div>
+  <div class="tbtn" id="btnCrouch">CROUCH</div>
+  <div class="tbtn" id="btnPause" aria-label="Pause">II</div>
   <div id="tSlots"></div>
 </div>
 
@@ -54,12 +56,13 @@
   <div id="vignette"></div>
   <div id="bossBar" class="hidden"><div class="bossLabel">BOSS</div><div class="bossTrack"><div class="bossFill" id="bossFill"></div><span class="bossNum" id="bossNum">0</span></div></div>
   <div id="weaponPrompt"></div>
-  <div id="rpgReload">
-    <div class="rpg-reload-track"><div class="rpg-reload-fill"></div></div>
+  <div id="rpgReload">RELOADING
+    <div class="rpg-reload-track"><div class="rpg-reload-fill" id="rpgReloadFill"></div></div>
   </div>
+  <div id="crouchInd">CROUCHED</div>
   <div id="waveBanner"></div>
   <div id="wbHint"></div>
-  <div id="waveCountdown"><div class="cd-label">Next wave in</div><div class="cd-num" id="cdNum">15</div></div>
+  <div id="waveCountdown"><div class="cd-label">Next wave in</div><div class="cd-num" id="cdNum">12</div><div class="cd-skip" id="cdSkip"></div></div>
   <div id="toast"></div>
 </div>
 
@@ -83,32 +86,54 @@
   <div class="card">
     <div class="tag">Zombie Survival // Sector Bunker</div>
     <h1>DEAD <span>HOLD</span></h1>
-    <p class="sub">Hold the line. Survive the waves. Every round counts — the dead keep coming. You start with only a pistol; kill zombies to drop more weapons — walk over them to pick them up.</p>
-    <ul class="controls">
+    <p class="sub">Hold the line. Survive the waves. You start with only a pistol — earn points for every hit and kill, then spend them at the workbench on new guns and upgrades. Every fifth wave brings a boss.</p>
+    <ul class="controls ctl-kbm">
       <li><span class="key">W A S D</span> Move</li>
       <li><span class="key">MOUSE</span> Aim</li>
       <li><span class="key">CLICK</span> Shoot</li>
-      <li><span class="key">RMB</span> Aim (ADS)</li>
-      <li><span class="key">1-4</span> Switch Gun</li>
-      <li><span class="key">R</span> Reload</li>
-      <li><span class="key">WALK OVER</span> Pick Up Drop</li>
+      <li><span class="key">RMB</span> Aim down sights</li>
+      <li><span class="key">SHIFT</span> Sprint</li>
       <li><span class="key">SPACE</span> Jump</li>
-      <li><span class="key">ESC</span> Pause</li>
-      <li><span class="key">Q / WHEEL</span> Cycle Gun</li>
+      <li><span class="key">C</span> Crouch</li>
+      <li><span class="key">R</span> Reload</li>
+      <li><span class="key">1-9 / Q / WHEEL</span> Switch gun</li>
+      <li><span class="key">E</span> Workbench</li>
+      <li><span class="key">N</span> Start next wave now</li>
+      <li><span class="key">P / ESC</span> Pause</li>
+    </ul>
+    <ul class="controls ctl-pad">
+      <li><span class="pad-glyph">LS</span> Move · click to sprint</li>
+      <li><span class="pad-glyph">RS</span> Look · click to crouch</li>
+      <li><span class="pad-glyph">RT</span> Shoot</li>
+      <li><span class="pad-glyph">LT</span> Aim down sights</li>
+      <li><span class="pad-glyph g-a">A</span> Jump</li>
+      <li><span class="pad-glyph g-x">X</span> Reload</li>
+      <li><span class="pad-glyph g-b">B</span> Workbench / crouch</li>
+      <li><span class="pad-glyph g-y">Y</span> Last gun</li>
+      <li><span class="pad-glyph">LB RB</span> Switch gun</li>
+      <li><span class="pad-glyph">View</span> Start next wave now</li>
+      <li><span class="pad-glyph">Start</span> Pause</li>
+    </ul>
+    <ul class="controls ctl-touch">
+      <li><span class="key">LEFT STICK</span> Move</li>
+      <li><span class="key">DRAG RIGHT</span> Look</li>
+      <li><span class="key">FIRE</span> Hold to shoot, slide to aim</li>
+      <li><span class="key">DOUBLE-TAP</span> Aim down sights</li>
+      <li><span class="key">BENCH</span> Workbench (when close)</li>
+      <li><span class="key">II</span> Pause &amp; settings</li>
     </ul>
     <button class="btn" id="startBtn">Start</button>
-    <button class="btn" id="calibStartBtn">Calibrate</button>
+    <button class="btn ghost" id="calibStartBtn">Settings</button>
   </div>
 </div>
 
 <div id="calibMenu" class="hidden">
   <div class="calib-card">
     <div class="calib-head">
-      <div class="calib-title">CONTROLLER CALIBRATION</div>
-      <button class="calib-x" id="calibCloseBtn" title="Close (Start / X)">&#10005;</button>
+      <div class="calib-title">SETTINGS</div>
+      <button class="calib-x" id="calibCloseBtn" title="Close">&#10005;</button>
     </div>
-    <div class="calib-sub">Live stick values &amp; axis mapping</div>
-
+    <div class="calib-sub" id="calibPad">No controller detected — press any button</div>
     <div class="calib-section">
       <div class="calib-sec-label">LIVE STICK VALUES</div>
       <div class="calib-sticks">
@@ -124,33 +149,22 @@
         </div>
       </div>
     </div>
-
-    <div class="calib-section">
-      <div class="calib-sec-label">AXIS FLIPS</div>
-      <label class="calib-row"><span class="calib-name">Left X (strafe)</span><input type="checkbox" id="calibFlipLX"></label>
-      <label class="calib-row"><span class="calib-name">Left Y (forward/back)</span><input type="checkbox" id="calibFlipLY"></label>
-      <label class="calib-row"><span class="calib-name">Right X (look L/R)</span><input type="checkbox" id="calibFlipRX"></label>
-      <label class="calib-row"><span class="calib-name">Right Y (look U/D)</span><input type="checkbox" id="calibFlipRY"></label>
-    </div>
-
-    <div class="calib-section">
-      <div class="calib-sec-label">SENSITIVITY</div>
-      <label class="calib-row">
-        <span class="calib-name">Look</span>
-        <input type="range" id="calibLookSens" min="0.001" max="0.02" step="0.0005" value="0.0038">
-        <span class="calib-val" id="calibLookSensVal">0.0038</span>
-      </label>
-      <label class="calib-row">
-        <span class="calib-name">Movement</span>
-        <input type="range" id="calibMoveSens" min="0.1" max="2.0" step="0.05" value="1.0">
-        <span class="calib-val" id="calibMoveSensVal">1.00</span>
-      </label>
-    </div>
-
+    <div id="settingsRows"></div>
     <div class="calib-foot">
-      <span class="calib-hint">Start = open/close &nbsp;·&nbsp; X = close</span>
-      <button class="calib-btn" id="calibResetBtn">Reset</button>
+      <span class="calib-hint"><span class="pad-only">D-pad: move · ←/→: change · B: back</span><span class="kbm-only">Arrow keys work too · Esc: back</span></span>
+      <button class="calib-btn" id="calibResetBtn">Reset to defaults</button>
     </div>
+  </div>
+</div>
+
+<div class="screen hidden" id="pauseScreen">
+  <div class="card">
+    <div class="tag" id="pauseReason"></div>
+    <div class="over-title pause-title">PAUSED</div>
+    <button class="btn" id="resumeBtn">Resume</button>
+    <button class="btn ghost" id="pauseSettingsBtn">Settings</button>
+    <button class="btn ghost" id="pauseRestartBtn">Restart</button>
+    <button class="btn ghost" id="pauseQuitBtn">Quit to title</button>
   </div>
 </div>
 
@@ -167,23 +181,26 @@
       <div class="box"><div class="n" id="oAcc">0%</div><div class="l">Accuracy</div></div>
     </div>
     <button class="btn" id="restartBtn">Restart</button>
+    <button class="btn ghost" id="overTitleBtn">Title screen</button>
   </div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-<!-- The game's code, one file per system (see the comment at the top of each). -->
-<script src="core.js?v=1795913726"></script>
-<script src="world.js?v=1795913726"></script>
-<script src="guns-1.js?v=1795913726"></script>
-<script src="guns-2.js?v=1795913726"></script>
-<script src="weapons.js?v=1795913726"></script>
-<script src="rpg.js?v=1795913726"></script>
-<script src="zombies.js?v=1795913726"></script>
-<script src="boss.js?v=1795913726"></script>
-<script src="workbench.js?v=1795913726"></script>
-<script src="mobile.js?v=1795913726"></script>
-<script src="game.js?v=1795913726"></script>
-<script src="main.js?v=1795913726"></script>
+<!-- The game's code, one file per system (see the comment at the top of each). The ?v= number busts browser caches: bump it when files change. -->
+<script src="core.js?v=1796200000"></script>
+<script src="world.js?v=1796200000"></script>
+<script src="guns-1.js?v=1796200000"></script>
+<script src="guns-2.js?v=1796200000"></script>
+<script src="weapons.js?v=1796200000"></script>
+<script src="rpg.js?v=1796200000"></script>
+<script src="zombies.js?v=1796200000"></script>
+<script src="boss.js?v=1796200000"></script>
+<script src="workbench.js?v=1796200000"></script>
+<script src="mobile.js?v=1796200000"></script>
+<script src="gamepad.js?v=1796200000"></script>
+<script src="controls.js?v=1796200000"></script>
+<script src="game.js?v=1796200000"></script>
+<script src="main.js?v=1796200000"></script>
 
 
 

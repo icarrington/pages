@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: red-dot optic on the gun, shooting, hit detection, aiming (ADS), recoil, reload
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ---- Red-dot optic attached to the WEAPON, in weapon-local coordinates. ----
@@ -12,7 +12,6 @@
 const SCOPE_MOUNT_Y = 0.194; // chosen so the optic's optical axis is screen-center at full ADS
 const SCOPE_MOUNT_Z = 0.08;  // sits on the receiver/slide, NOT in camera space
 const SCOPE_LENS_Z = -0.065; // reticle is projected inside the front of the tube
-const SCOPE_CLEAR_RADIUS = 0.064;
 const scopeGroup = new THREE.Group();
 scopeGroup.position.set(0, SCOPE_MOUNT_Y, SCOPE_MOUNT_Z);
 const scopeTubeMat = new THREE.MeshLambertMaterial({color:0x14191e, side:THREE.DoubleSide});
@@ -43,9 +42,6 @@ scopeGroup.add(scopeGlass);
 // but the actual aiming dot is always at 50% width, 50% height.
 scopeGroup.visible = false;
 gun.add(scopeGroup);
-// Reused scratch vectors for projecting the CAMERA AIM RAY onto the actual lens.
-const scopeRayOrigin = new THREE.Vector3();
-const scopeRayEnd = new THREE.Vector3();
 
 // Attach gun to camera as viewmodel
 camera.add(gun);
@@ -54,56 +50,57 @@ gun.rotation.set(0.1, 0, 0);
 
 
 /* ============================ WEAPON LOGIC ============================ */
-
-
-
+let activeWeapon = 'pistol';
+let lastWeapon = 'pistol';   // for quick-swap (Y on a controller)
+let lastShotTime = 0;
+/* ---- Player loadout: starts with ONLY the pistol. Other weapons are bought at the workbench. ---- */
+const ownedWeapons = ['pistol'];
+function isOwned(w){ return ownedWeapons.indexOf(w) >= 0; }
+function isAuto(){ return !!WEAPONS[activeWeapon].auto; }
+function fireRate(){ return WEAPONS[activeWeapon].rate * getFireRateMultiplier(); }
 
 function updateWeaponSlots(){
   const slotsEl = document.getElementById('slots');
-  const names = {pistol:'Pistol',smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',doubleShotgun:'DB Shotgun',rpg:'RPG-7'};
   const list = weaponList();
   slotsEl.innerHTML = list.map((w,i)=>{
     const empty = (mags[w] <= 0 && reserves[w] <= 0);
-    return '<div class="slot'+(w===activeWeapon?' active':'')+(empty?' empty':'')+'"><span class="num">'+(i+1)+'</span>'+(names[w]||w)+'</div>';
+    return '<div class="slot'+(w===activeWeapon?' active':'')+(empty?' empty':'')+'"><span class="num">'+(i+1)+'</span>'+weaponName(w)+'</div>';
   }).join('');
   if(isTouch) buildTouchSlots();
 }
-let activeWeapon = 'pistol';
-let lastShotTime = 0;
-/* ---- Player loadout: starts with ONLY the pistol. Other weapons are picked up
-   from zombie drops (see killZombie / weaponDrops). ---- */
-const ownedWeapons = ['pistol'];
-function isOwned(w){ return ownedWeapons.indexOf(w) >= 0; }
-function spawnWeaponDrop(x,z,weapon){ /* loot drops removed - no-op */ }
-function clearWeaponDrops(){ /* loot drops removed - no-op */ }
 function addWeapon(w){
-  const cap = Math.floor((wbGet(w).extMag ? Math.ceil(MAGS[w]*1.3) : MAGS[w]) + getMagSizeBonus());
-  if(ownedWeapons.indexOf(w) < 0){
-    ownedWeapons.push(w);
-    // Give full magazine and full reserve ammo for this weapon
-    mags[w] = cap;
-    reserves[w] = Math.floor(Math.max(0, (w === 'pistol') ? 116 : (MAGS[w] * 10)));
-  } else {
-    // Already owned: top off to full mag and full reserve
-    mags[w] = cap;
-    if(w === 'pistol') reserves[w] = Math.floor(Math.max(0, Math.max(reserves[w], 116)));
-    else reserves[w] = Math.floor(Math.max(0, Math.max(reserves[w], MAGS[w] * 10)));
-  }
+  if(!isOwned(w)) ownedWeapons.push(w);
+  // full magazine and a full reserve (topping off if it was already owned)
+  mags[w] = magCap(w);
+  reserves[w] = Math.max(reserves[w], WEAPONS[w].reserve);
+  updateWeaponSlots();
 }
+// Owned weapons that still have ammo, in a fixed order (this is what 1-9 / cycling walk through)
 function weaponList(){
-  const list = ['pistol','smg','shotgun','rifle','uzi','m4a1','awp','deagle','minigun','rpg'];
-  if(state.hasDoubleShotgun) list.push('doubleShotgun');
-  return list.filter(w => isOwned(w) && (mags[w] > 0 || reserves[w] > 0));
+  return WEAPON_ORDER.filter(w => isOwned(w) && (mags[w] > 0 || reserves[w] > 0));
 }
-
-// Ensure RPG is available from the start
-
+function switchWeapon(w){
+  if(!w || !isOwned(w) || w===activeWeapon) return;
+  lastWeapon = activeWeapon;
+  activeWeapon = w;
+  state.reloading = false;
+  lastShotTime = performance.now() - 1000/fireRate() + 150; // short raise time
+  updateRedDot();
+  updateWeaponSlots();
+  hudDirty = true;
+}
+function cycleWeapon(dir){
+  const list = weaponList();
+  if(!list.length) return;
+  const i = list.indexOf(activeWeapon);
+  switchWeapon(list[((i < 0 ? 0 : i) + (dir||1) + list.length) % list.length]);
+}
 
 function updateRedDot(){
   const el = document.getElementById('crosshair');
-  const hud = document.getElementById('hud');
-  if(wbGet(activeWeapon).redDot){ el.classList.add('rd'); hud.classList.add('rd-active'); }
-  else { el.classList.remove('rd'); hud.classList.remove('rd-active'); }
+  const on = wbGet(activeWeapon).redDot;
+  el.classList.toggle('rd', on);
+  document.getElementById('hud').classList.toggle('rd-active', on);
 }
 
 /* ---- ADS (Aim Down Sights) state ---- */
@@ -113,31 +110,21 @@ const ADS_SPEED = 0.6;
 let adsActive = false;
 let adsBlend = 0;
 const ADS_BLEND_SPEED = 1/0.12;
-// Per-weapon ADS profiles. The default (hipPos/adsPos/adsRot) is tuned for the
-// red-dot optic. Iron-sight weapons (rifle) need their own values so the FRONT
-// POST lands exactly on screen-center when aiming down sights.
-// Per-weapon ADS profiles are intentionally EMPTY. The sight-centering guarantee
-// ("the center of the sight on ALL weapon models lines up with the center of the
-// player's view") is provided by the screen-centered 2D reticle overlay, not by
-// nudging the 3D weapon model. So every weapon shares the same ADS position/FOV,
-// and the reticle sits exactly at 50% width / 50% height for red dot, iron sights
-// and scope alike.
-const ADS_PROFILES = {};
-function adsProfileFor(w){ return ADS_PROFILES[w] || null; }
 
-/* ---- Sprint state: Shift boosts speed, gun rotates to a side pose, shooting blocked ---- */
+/* ---- Sprint: Shift / DASH / L3 boosts speed, gun turns to a side pose, no shooting ----
+   Each input sets its own flag; isSprinting() combines them with the rules. */
 const SPRINT_MULT = 1.6;
 const SPRINT_BLEND_SPEED = 1/0.15;
 let sprintBlend = 0; // 0 = normal, 1 = full sprint (drives the gun Y rotation)
 let sprintYaw = 0;   // Y-axis (yaw) rotation applied to the gun while sprinting
-window._touchSprint = false; // set by DASH button on touch devices
+const sprintReq = {key:false, touch:false, pad:false};
+let staminaLockout = false; // set when stamina runs out; cleared once it refills to 25
 function isSprinting(){
-  if(window._touchSprint) return true;
-  if(crouching) return false;
-  return state.running && player.grounded && !!keys['shift'] && !adsActive && (moving || keys['shift']);
+  if(!state.running || crouching || adsActive || !moving || staminaLockout) return false;
+  return sprintReq.key || sprintReq.touch || sprintReq.pad;
 }
 
-/* ---- Crouch (toggle with C / CROUCH button) ---- */
+/* ---- Crouch (toggle with C / CROUCH / B or R3) ---- */
 let crouching = false;
 const EYE_STAND = EYE;
 const EYE_CROUCH = EYE * 0.575; // ~57% of standing eye height
@@ -147,12 +134,8 @@ let crouchBlend = 0; // 0 = standing, 1 = fully crouched
 function setCrouch(on){
   if(on === crouching) return;
   crouching = on;
-  if(crouching){
-    // Crouching cancels any ADS / sprint so the low eye height is the only thing changing
-    adsActive = false;
-    if(window._touchSprint) window._touchSprint = false;
-  }
-  updateHUD();
+  if(crouching) sprintReq.pad = sprintReq.touch = false;
+  hudDirty = true;
 }
 function lerpCrouch(dt){
   const target = crouching ? 1 : 0;
@@ -170,224 +153,152 @@ const adsPos = new THREE.Vector3(0,-0.234*0.7225 - 0.035,-0.9);
 const hipRot = new THREE.Euler(0.1,0,0);
 const adsRot = new THREE.Euler(0,0,0);
 const _tmpV = new THREE.Vector3();
-const _tmpE = new THREE.Euler();
+const hudEl = document.getElementById('hud');
+const scopeCrossEl = document.getElementById('scopeCrosshair');
+let _adsShown = null;
 function lerpAds(dt){
   const target = adsActive ? 1 : 0;
   const step = ADS_BLEND_SPEED*dt;
   if(adsBlend < target) adsBlend = Math.min(target, adsBlend+step);
   else if(adsBlend > target) adsBlend = Math.max(target, adsBlend-step);
   const b = adsBlend;
-  // Pick this weapon's ADS target (iron-sight weapons use their own profile so
-  // the front post centers on the crosshair; red-dot weapons keep the default).
-  const prof = adsProfileFor(activeWeapon);
-  const aPos = prof ? prof.pos : adsPos;
-  const aRot = prof ? prof.rot : adsRot;
-  const aFov = prof ? prof.fov : ADS_FOV;
-  camera.fov = 74 + (aFov-74)*b;
-  camera.updateProjectionMatrix();
-  _tmpV.copy(hipPos).lerp(aPos, b);
-  // Extra ADS lift: shift the weapon UP by an additional 5% of the hip/ADS
-  // vertical span, on top of all previous vertical adjustments. Scales with b
-  // so it is 0 at hip and fully applied while aiming.
-  const adsLift = (aPos.y - hipPos.y) * 0.05 * b;
+  const fov = BASE_FOV + (ADS_FOV-BASE_FOV)*b;
+  if(camera.fov !== fov){ camera.fov = fov; camera.updateProjectionMatrix(); }
+  _tmpV.copy(hipPos).lerp(adsPos, b);
+  // Extra ADS lift (5% of the hip/ADS vertical span), 0 at hip
+  const adsLift = (adsPos.y - hipPos.y) * 0.05 * b;
   // Crouch: drop the weapon to match the lowered eye height
   const crouchDrop = -0.16 * crouchBlend;
   gun.position.set(_tmpV.x + swayX + sprintBobX, _tmpV.y + swayY + kickY + dipY + sprintBobY + adsLift + crouchDrop, _tmpV.z + kickZ);
-  _tmpE.set(hipRot.x + (aRot.x-hipRot.x)*b, 0, 0);
-  // Sprint pose: pure Y-axis (yaw) rotation so the barrel sweeps sideways.
-  // No pitch, no roll — only yaw.
-  // sprintTilt: pistol pitches UP (negative X lifts the muzzle toward the sky);
-  // other weapons use sprintYaw (sideways sweep) instead.
-  gun.rotation.set(_tmpE.x + (state.recoil>0 ? state.recoil*0.1 : 0) + dipRot - sprintTilt, sprintYaw, sprintLean);
-  // The aiming reticle is a screen-centered 2D overlay for EVERY weapon.
-  // While ADS is active the 3D crosshair is hidden and the screen-centered
-  // reticle (red dot / iron-sight crosshair / scope reticle) is shown at exactly
-  // 50% width / 50% height, so the sight center always coincides with the center
-  // of the player's view regardless of weapon model, bob, or ADS offset.
-  const wantScope = wbGet(activeWeapon).redDot;
+  // Sprint pose: pistols pitch up (sprintTilt), long guns yaw sideways (sprintYaw)
+  gun.rotation.set(hipRot.x*(1-b) + adsRot.x*b + state.recoil*0.1 + dipRot - sprintTilt, sprintYaw, sprintLean);
+  // The aiming reticle is a screen-centered 2D overlay for every weapon while ADS.
   const adsOn = b > 0.88;
-  const hud = document.getElementById('hud');
-  hud.classList.toggle('ads-active', adsOn);
-  // The 3D scope housing is only visible when a red dot is actually installed.
-  scopeGroup.visible = wantScope;
-  // The screen-centered reticle shows for ALL weapons while ADS is active.
-  const scopeCrossEl = document.getElementById('scopeCrosshair');
-  scopeCrossEl.classList.toggle('show', adsOn);
+  if(adsOn !== _adsShown){
+    _adsShown = adsOn;
+    hudEl.classList.toggle('ads-active', adsOn);
+    scopeCrossEl.classList.toggle('show', adsOn);
+  }
+  scopeGroup.visible = wbGet(activeWeapon).redDot;
 }
 function resetAds(){
   adsActive = false;
   adsBlend = 0;
-  camera.fov = ADS_FOV;
+  camera.fov = BASE_FOV;
   camera.updateProjectionMatrix();
-  const hud = document.getElementById('hud');
-  hud.classList.remove('ads-active');
-  const scopeCrossEl = document.getElementById('scopeCrosshair');
-  if(scopeCrossEl) scopeCrossEl.classList.remove('show');
+  _adsShown = null;
+  hudEl.classList.remove('ads-active');
+  scopeCrossEl.classList.remove('show');
+}
+
+/* ============================ SHOOTING ============================ */
+const _ray = new THREE.Raycaster();
+_ray.near = 0.1; _ray.far = 200;
+const _shotOrigin = new THREE.Vector3();
+const _shotDir = new THREE.Vector3();
+const _pelletDir = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _shotTargets = [];
+
+// Current bullet spread (radians) for the active weapon
+function currentSpread(){
+  const W = WEAPONS[activeWeapon];
+  let s = W.spread;
+  if(adsBlend > 0.5) s = (W.adsSpread !== undefined) ? W.adsSpread : s * 0.35;
+  if(crouching) s *= 0.8;
+  if(wbGet(activeWeapon).vGrip) s *= 0.8;
+  if(!player.grounded) s *= 1.6;
+  return s;
 }
 
 function shoot(){
+  if(!state.running) return;
   if(state.reloading) return;
-  if(state.rpgReloading && activeWeapon === 'rpg') return; // RPG reloading: cannot fire
-  if(isSprinting()) return; // sprinting: no bullets, no recoil
+  if(state.rpgReloading && activeWeapon === 'rpg') return;
+  if(isSprinting()) return;
+  const W = WEAPONS[activeWeapon];
   const nowMs = performance.now();
-  const interval = (isAuto() || activeWeapon === 'rpg') ? 1000/fireRate() : 300;
-  if(nowMs - lastShotTime < interval) return;
+  if(nowMs - lastShotTime < 1000/fireRate()) return;
   lastShotTime = nowMs;
 
   if(mags[activeWeapon] <= 0){
-    if(reserves[activeWeapon] <= 0){
-      // No reserve ammo left — weapon is unusable
-      playEmpty();
-      updateHUD();
-      return;
-    }
     playEmpty();
-    startReload();
-    updateHUD();
+    if(reserves[activeWeapon] > 0) startReload();
+    hudDirty = true;
     return;
   }
+  mags[activeWeapon]--;
+  state.shotsFired++;
+  hudDirty = true;
+  if(typeof padRumble === 'function') padRumble(activeWeapon==='rpg' ? 0.9 : 0.25, activeWeapon==='rpg' ? 0.6 : 0.15, activeWeapon==='rpg' ? 180 : 60);
 
-  // RPG: fire a rocket projectile
+  // RPG: fire a rocket projectile, then the launcher reloads itself (see rpg.js / main.js)
   if(activeWeapon === 'rpg'){
-    mags[activeWeapon] = Math.floor(mags[activeWeapon]) - 1;
-    state.shotsFired++;
     state.recoil = 2.0; state.muzzleT = 0.1;
     playRPGShot();
     spawnRPGRocket();
-    // Start reload animation: single-shot reload (2.5s) or full mag reload (4s)
     state.rpgReloading = true;
     state.rpgReloadT = 0;
-    state.rpgReloadDur = (mags['rpg'] <= 0) ? 3 : 1;
-    state.rpgFullReload = (mags['rpg'] <= 0);
-    updateHUD();
+    state.rpgFullReload = (mags.rpg <= 0);
+    state.rpgReloadDur = state.rpgFullReload ? 3 : 1;
     return;
   }
 
-  if(state.hasDoubleShotgun && activeWeapon === 'doubleShotgun'){
-    if(mags[activeWeapon] <= 0){
-      if(reserves[activeWeapon] <= 0){
-        playEmpty();
-        updateHUD();
-        return;
-      }
-      playEmpty();
-      startReload();
-      updateHUD();
-      return;
-    }
-    mags[activeWeapon] = Math.floor(mags[activeWeapon]) - 1;
-    state.shotsFired++;
-    const _vg2 = wbGet('doubleShotgun').vGrip ? 0.86 : 1;
-    state.recoil = 1.5 * _vg2; state.muzzleT = 0.08;
-    playShot();
-    // 10 pellets per barrel, 2 barrels = 20 pellets total.
-    // Bullets PENETRATE everything: each pellet damages EVERY zombie in its path
-    // (no wall/obstacle blocking). Only the world edge / max range stops them.
-    const origin = new THREE.Vector3(0,0,0).applyMatrix4(camera.matrixWorld);
-    const dir = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
-    const targets = [];
-    for(const z of zombies) if(z.alive){ targets.push(z.group); }
-    if(state.boss && state.boss.alive) targets.push(state.boss.group);
-    let anyHit = false;
-    const vGripDmg = wbGet('doubleShotgun').vGrip ? 0.86 : 1;
-    for(let p=0;p<20;p++){
-      const spread = 0.04 * vGripDmg;
-      const dx = (Math.random()-0.5)*spread;
-      const dy = (Math.random()-0.5)*spread;
-      const dz = (Math.random()-0.5)*spread;
-      const d = new THREE.Vector3(dir.x+dx, dir.y+dy, dir.z+dz).normalize();
-      // Penetrates all objects — only max range stops pellets
-      const ray = new THREE.Raycaster(origin, d, 0.1, 9999);
-      const hits = ray.intersectObjects(targets, true);
-      for(const hit of hits){
-        const z = findZombie(hit.object);
-        if(z && z.alive){
-          if(!anyHit) state.shotsHit++;
-          anyHit = true;
-          const isHead = (hit.object === z.head);
-          showHitmarker(isHead);
-          let dmg = (isHead ? 60 : 60) * getDamageMultiplier();
-          if(z.boss) dmg = (isHead ? 60 : 30) * getDamageMultiplier();
-          z.hp -= dmg;
-          z.flash = 0.08;
-          state.points += 10;
-          playHit();
-          if(z.hp<=0) killZombie(z, isHead);
-        }
-      }
-    }
-    if(state.boss && state.boss.alive) updateBossBar(true);
-    updateHUD();
-    return;
-  }
-
-  mags[activeWeapon] = Math.floor(mags[activeWeapon]) - 1;
-  state.shotsFired++;
-  const _vg = wbGet(activeWeapon).vGrip ? 0.86 : 1;
-  state.recoil = 1 * _vg; state.muzzleT = 0.06;
+  const grip = wbGet(activeWeapon).vGrip ? 0.8 : 1;
+  state.recoil = (W.pellets > 1 ? 1.5 : (W.dmg >= 60 ? 1.6 : 1)) * grip;
+  state.muzzleT = W.pellets > 1 ? 0.08 : 0.06;
   playShot();
-  // hitscan — PENETRATES every object; damages EVERY zombie in the line.
-  // No wall/obstacle blocking; only the world edge / max range stops the bullet.
-  const origin = new THREE.Vector3(0,0,0).applyMatrix4(camera.matrixWorld);
-  const dir = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
-  // Bullets PENETRATE all objects (walls, trees, rocks, props) — only world edge / max range stops them.
-  // We only intersect against zombie/boss groups, never against scene geometry or colliders.
-  const ray = new THREE.Raycaster(origin, dir, 0.1, 9999);
-  const targets = [];
-  for(const z of zombies) if(z.alive){ targets.push(z.group); }
-  if(state.boss && state.boss.alive) targets.push(state.boss.group);
-  const hits = ray.intersectObjects(targets, true);
-  // Weapon-specific damage
-  const dmgTable = {
-    pistol: {body:15, head:30},
-    smg: {body:12, head:24},
-    shotgun: {body:20, head:40},
-    rifle: {body:25, head:50},
-    uzi: {body:8, head:16},
-    m4a1: {body:20, head:40},
-    awp: {body:100, head:200},
-    deagle: {body:40, head:80},
-    minigun: {body:6, head:12}
-  };
-  const dmgSpec = dmgTable[activeWeapon] || {body:15, head:30};
-  for(const hit of hits){
-    const z = findZombie(hit.object);
-    if(z && z.alive){
+
+  // Hitscan. Bullets go through scenery and through zombies (each zombie in the
+  // line is hit), but each pellet can only hit a given zombie once.
+  camera.updateMatrixWorld();
+  _shotOrigin.setFromMatrixPosition(camera.matrixWorld);
+  _shotDir.set(0,0,-1).applyQuaternion(camera.quaternion);
+  _camRight.set(1,0,0).applyQuaternion(camera.quaternion);
+  _camUp.set(0,1,0).applyQuaternion(camera.quaternion);
+  _shotTargets.length = 0;
+  for(const z of zombies) if(z.alive) _shotTargets.push(z.group);
+  if(state.boss && state.boss.alive) _shotTargets.push(state.boss.group);
+
+  const spread = currentSpread();
+  const hitThisShot = new Set(); // zombies touched by any pellet (for points/accuracy)
+  let anyHead = false, anyHit = false;
+  for(let p = 0; p < W.pellets; p++){
+    // random point in a disc so pellets fill the cone evenly
+    const a = Math.random()*Math.PI*2, r = Math.sqrt(Math.random()) * spread;
+    _pelletDir.copy(_shotDir).addScaledVector(_camRight, Math.cos(a)*r).addScaledVector(_camUp, Math.sin(a)*r).normalize();
+    _ray.set(_shotOrigin, _pelletDir);
+    const hits = _shotTargets.length ? _ray.intersectObjects(_shotTargets, true) : [];
+    const hitByPellet = new Set();
+    for(const hit of hits){
+      const z = findZombie(hit.object);
+      if(!z || !z.alive || hitByPellet.has(z)) continue;
+      hitByPellet.add(z);
       const isHead = (hit.object === z.head);
-      let dmg = (isHead ? dmgSpec.head : dmgSpec.body) * getDamageMultiplier();
+      let dmg = W.dmg * getDamageMultiplier();
       if(isHead) dmg *= getHeadshotMultiplier();
       if(Math.random() < getCritChance()) dmg *= 2;
-      z.hp -= dmg;
-      z.flash = 0.08;
-      showHitmarker(isHead);
-      playHit();
-      if(z.hp<=0) killZombie(z, isHead);
+      if(z.boss && W.pellets > 1) dmg *= 0.6; // buckshot is weaker against the boss's hide
+      anyHit = true; anyHead = anyHead || isHead;
+      if(!hitThisShot.has(z)){ hitThisShot.add(z); state.points += 5; }
+      damageZombie(z, dmg, isHead);
     }
   }
-  if(state.boss && state.boss.alive) updateBossBar(true);
-  updateHUD();
-  return;
+  if(anyHit){
+    state.shotsHit++;
+    showHitmarker(anyHead);
+    playHit();
+  }
 }
 
-
-function _unusedShootTail(){
-  for(const hit of hits){
-    const z = findZombie(hit.object);
-    if(z && z.alive){
-      state.shotsHit++;
-      const isHead = (hit.object === z.head);
-      showHitmarker(isHead);
-      let dmg = isHead ? dmgSpec.head : dmgSpec.body;
-      if(z.boss) dmg = Math.ceil(dmg * 0.5);
-      z.hp -= dmg;
-      z.flash = 0.08;
-      state.points += 10;
-      playHit();
-      if(z.hp<=0) killZombie(z, isHead);
-    }
-  }
-  if(state.boss && state.boss.alive) updateBossBar(true);
-  updateHUD();
+// Apply damage to a zombie or the boss; kills it when its health runs out.
+function damageZombie(z, dmg, isHead){
+  z.hp -= dmg;
+  z.flash = 0.08;
+  if(z.boss) updateBossBar(true);
+  if(z.hp <= 0) killZombie(z, isHead);
+  hudDirty = true;
 }
 
 function showHitmarker(isHead){
@@ -401,58 +312,29 @@ function showHitmarker(isHead){
 function findZombie(obj){
   let o = obj;
   while(o){
-    for(const z of zombies){ if(z.group === o) return z; }
-    if(state.boss && state.boss.group === o) return state.boss;
+    if(o.userData.zombie) return o.userData.zombie;
     o = o.parent;
   }
   return null;
 }
 
-// Ray vs AABB (slab method). Returns distance along ray or Infinity if no hit.
-function rayHitAABB(origin, dir, minX, maxX, minZ, maxZ){
-  let tMin = 0, tMax = 100;
-  // X slab
-  if(Math.abs(dir.x) < 1e-8){
-    if(origin.x < minX || origin.x > maxX) return Infinity;
-  } else {
-    let t1 = (minX - origin.x) / dir.x;
-    let t2 = (maxX - origin.x) / dir.x;
-    if(t1 > t2){ const tmp=t1; t1=t2; t2=tmp; }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if(tMin > tMax) return Infinity;
-  }
-  // Z slab
-  if(Math.abs(dir.z) < 1e-8){
-    if(origin.z < minZ || origin.z > maxZ) return Infinity;
-  } else {
-    let t1 = (minZ - origin.z) / dir.z;
-    let t2 = (maxZ - origin.z) / dir.z;
-    if(t1 > t2){ const tmp=t1; t1=t2; t2=tmp; }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if(tMin > tMax) return Infinity;
-  }
-  return tMin;
-}
-
-// Check if a ray from origin along dir hits any collider before distance maxDist.
-// Returns the hit distance or Infinity.
-function rayHitWalls(origin, dir, maxDist){
-  let best = Infinity;
-  const ARENA = 60;
+// Line of sight for aim assist: true if no TALL collider (trees) blocks the line.
+// Low bunkers and debris never block, since bullets pass through scenery anyway.
+function hasLineOfSight(ox, oz, tx, tz){
+  const dx = tx-ox, dz = tz-oz;
+  const len = Math.hypot(dx, dz) || 1;
   for(const c of colliders){
-    const t = rayHitAABB(origin, dir, c.minX, c.maxX, c.minZ, c.maxZ);
-    if(t < best && t <= maxDist) best = t;
+    if(c.height < 2) continue;
+    // slab test against the collider's footprint
+    let t0 = 0, t1 = len;
+    const ux = dx/len, uz = dz/len;
+    for(const [o,u,mn,mx] of [[ox,ux,c.minX,c.maxX],[oz,uz,c.minZ,c.maxZ]]){
+      if(Math.abs(u) < 1e-8){ if(o < mn || o > mx){ t0 = 1; t1 = 0; break; } continue; }
+      let a = (mn-o)/u, b = (mx-o)/u; if(a > b){ const t=a; a=b; b=t; }
+      t0 = Math.max(t0, a); t1 = Math.min(t1, b);
+      if(t0 > t1) break;
+    }
+    if(t0 <= t1 && t1 > 0.3 && t0 < len - 0.3) return false;
   }
-  // Arena boundary walls
-  let tN = rayHitAABB(origin, dir, -HALF-1, HALF+1, -HALF-0.5, -HALF+0.5);
-  if(tN < best && tN <= maxDist) best = tN;
-  let tS = rayHitAABB(origin, dir, -HALF-1, HALF+1, HALF-0.5, HALF+0.5);
-  if(tS < best && tS <= maxDist) best = tS;
-  let tW = rayHitAABB(origin, dir, -HALF-0.5, -HALF+0.5, -HALF-1, HALF+1);
-  if(tW < best && tW <= maxDist) best = tW;
-  let tE = rayHitAABB(origin, dir, ARENA-0.5, ARENA+0.5, -ARENA-1, ARENA+1);
-  if(tE < best && tE <= maxDist) best = tE;
-  return best;
+  return true;
 }

@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: gun models: Uzi, M4A1, AWP, Deagle, Minigun, RPG launcher, and the weaponModels table
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 function buildUzi(){
@@ -485,8 +485,7 @@ flashLight.position.set(0,0.035,-0.30); gun.add(flashLight);
 
 // Player flashlight
 const flashlight = new THREE.SpotLight(0xfff5e0, 1.5, 15, Math.PI/3, 0.3, 1);
-flashlight.castShadow = true;
-flashlight.shadow.mapSize.set(512,512);
+flashlight.castShadow = false; // shadows are off renderer-wide
 flashlight.position.set(0,0,0);
 flashlight.target.position.set(0,0,-1);
 camera.add(flashlight);

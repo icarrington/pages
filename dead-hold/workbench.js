@@ -1,7 +1,7 @@
 "use strict";
 // Dead Hold: the workbench shop, attachments, upgrades and its menus
 // Loaded in this order by index.html: core, world, guns-1, guns-2, weapons, rpg, zombies, boss,
-// workbench, mobile, game, main. Code that runs when the page loads can only
+// workbench, mobile, gamepad, controls, game, main. Code that runs when the page loads can only
 // use things from files loaded before it; functions used later (in the main loop, on clicks) can live anywhere.
 
 /* ============================ WORKBENCH ============================ */
@@ -17,7 +17,6 @@ const wbMetalDark = new THREE.MeshLambertMaterial({color:0x33383f});
 const wbToolMat = new THREE.MeshLambertMaterial({color:0x8890a0});
 const wbLampMat = new THREE.MeshLambertMaterial({color:0x222a30});
 const wbLampGlow = new THREE.MeshLambertMaterial({color:0xfff2c0, emissive:0xffd98a, emissiveIntensity:2.5});
-const wbSignMat = new THREE.MeshLambertMaterial({color:0x1a2a12, emissive:0x2a4a1a, emissiveIntensity:0.6});
 // Table top — 3 units wide, 1.5 deep, 1 unit tall (top at y=1.0)
 const wbTop = new THREE.Mesh(new THREE.BoxGeometry(3.0,0.12,1.5), wbWoodMat); wbTop.position.set(0,0.94,0); wbGroup.add(wbTop);
 // Table legs (4) — positioned at corners of the 3x1.5 table
@@ -59,18 +58,16 @@ const wbSignMat2 = new THREE.MeshLambertMaterial({map:wbSignTex, emissive:0x3344
 const wbSign = new THREE.Mesh(new THREE.PlaneGeometry(1.8,0.45), wbSignMat2); wbSign.position.set(0,1.6,0.78); wbGroup.add(wbSign);
 // Warm point light for the workbench
 wbGroup.position.set(WB.x, WB_GROUND_Y, WB.z);
-scene.add(wbGroup);
 const wbLight = new THREE.PointLight(0xffd98a, 12.0, 15, 2);
 wbLight.castShadow = false;
 wbLight.position.set(0, 2.2, 0);
 wbGroup.add(wbLight);
-wbGroup.position.set(WB.x, 0, WB.z);
 // Workbench collider — placed at (0,0,5), in front of player spawn (0,1.7,0)
 // The table is 3 units wide, 1.5 deep, 1 unit tall
 addCollider(0, 5, 1.5, 0.75, 1.0);
 scene.add(wbGroup);
 
-// Golf flag landmark — placed at (-30, -30), visible from spawn, in an open spot
+// Golf flag landmark — placed at (-10, -10), visible from spawn, in an open spot
 const flagPoleMat = new THREE.MeshLambertMaterial({color:0xcccccc});
 const flagGroundY = terrainHeight(-10, -10);
 const flagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,4,8), flagPoleMat);
@@ -79,650 +76,325 @@ const flagMat = new THREE.MeshLambertMaterial({color:0xff3333, side:THREE.Double
 const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.8,0.5), flagMat);
 flag.position.set(-9.6, flagGroundY + 3.7, -10); flag.rotation.y = Math.PI/4; scene.add(flag);
 const flagBase = new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.4,0.15,12), new THREE.MeshLambertMaterial({color:0x3a8a30}));
-flagBase.position.set(-30,0.075,-30); scene.add(flagBase);
+flagBase.position.set(-10, flagGroundY + 0.075, -10); scene.add(flagBase);
 // Workbench attachment state: { weaponName: { redDot, extMag, suppressor, vGrip } }
 const wbAttachments = {};
 function wbGet(w){ if(!wbAttachments[w]) wbAttachments[w] = {redDot:false, extMag:false, suppressor:false, vGrip:false}; return wbAttachments[w]; }
-// NOTE: all per-weapon attachment effects are nerfed ~40% (see the getters below and the
-// extMag multiplier in refillMag/startReload/updateHUD/addWeapon).
 let wbMenuOpen = false;
 let wbNear = false;
 const WB_ATTACH_DEFS = [
-  {key:'redDot', name:'Red Dot Sight', cost:100, desc:'Rail-mounted optic with precise ADS reticle'},
-  {key:'extMag', name:'Extended Magazine', cost:150, desc:'+50% max ammo'},
-  {key:'suppressor', name:'Suppressor', cost:200, desc:'Smaller muzzle flash, quieter'},
-  {key:'vGrip', name:'Vertical Grip', cost:250, desc:'-30% recoil spread'}
+  {key:'redDot', name:'Red Dot Sight'},
+  {key:'extMag', name:'Extended Magazine'},
+  {key:'suppressor', name:'Suppressor'},
+  {key:'vGrip', name:'Vertical Grip'}
 ];
+const UPGRADE_ALL_COST = 750;   // installs every missing attachment on one weapon
+// Ammo for a weapon you own: refills the reserve to full. Price scales with the gun.
+function ammoCost(w){ return Math.max(100, Math.round(WEAPONS[w].price * 0.2 / 10) * 10); }
 
-// Player stat upgrades (multi-level)
+// Player stat upgrades (multi-level). Each description matches the getter below it.
 const WB_STAT_UPGRADES = [
-  {key:'defense', name:'Defense Plating', baseCost:240, costMult:1.5, maxLevel:5, desc:'-6% damage taken per level'},
-  {key:'speed', name:'Player Speed', baseCost:250, costMult:1.5, maxLevel:5, desc:'+8% movement speed per level'},
-  {key:'damage', name:'Damage Boost', baseCost:360, costMult:1.6, maxLevel:5, desc:'+9% weapon damage per level'},
-  {key:'fireRate', name:'Fire Rate', baseCost:300, costMult:1.6, maxLevel:5, desc:'+7.2% trigger speed per level'},
-  {key:'magSize', name:'Mag Size', baseCost:270, costMult:1.5, maxLevel:5, desc:'+1 round per level'},
-  {key:'reloadSpeed', name:'Reload Speed', baseCost:240, costMult:1.5, maxLevel:5, desc:'-7.2% reload time per level'},
-  {key:'headshot', name:'Headshot Bonus', baseCost:450, costMult:1.7, maxLevel:5, desc:'+0.6x headshot multiplier per level (base 2x)'},
-  {key:'critChance', name:'Crit Chance', baseCost:390, costMult:1.6, maxLevel:5, desc:'+4.8% crit chance per level (2x damage)'},
-  {key:'maxHealth', name:'Max Health', baseCost:300, costMult:1.5, maxLevel:5, desc:'+12 max HP per level'},
-  {key:'regen', name:'Regen', baseCost:270, costMult:1.5, maxLevel:5, desc:'+2.4 HP/s regen per level'},
-  {key:'armor', name:'Armor', baseCost:330, costMult:1.6, maxLevel:5, desc:'-1.8 flat damage per level'},
-  {key:'staminaPool', name:'Stamina Pool', baseCost:240, costMult:1.5, maxLevel:5, desc:'+12 max stamina per level'},
-  {key:'staminaRegen', name:'Stamina Regen', baseCost:210, costMult:1.5, maxLevel:5, desc:'+3 stamina/s regen per level'},
-  {key:'pointMult', name:'Point Multiplier', baseCost:420, costMult:1.6, maxLevel:5, desc:'+12% points per kill per level'},
-
-  {key:'discount', name:'Workbench Discount', baseCost:600, costMult:1.8, maxLevel:5, desc:'-6% upgrade cost per level'},
-  {key:'startAmmo', name:'Starting Ammo', baseCost:300, costMult:1.5, maxLevel:5, desc:'+0.6 extra magazine per level'},
-  {key:'zombieSlow', name:'Zombie Slow', baseCost:390, costMult:1.6, maxLevel:5, desc:'-6% zombie speed per level'},
-  {key:'grenade', name:'Grenade Count', baseCost:480, costMult:1.7, maxLevel:5, desc:'+0.6 grenade per wave per level'},
-  {key:'medkit', name:'Medkit Count', baseCost:450, costMult:1.7, maxLevel:5, desc:'+0.6 medkit per wave per level'},
-  {key:'spawnShield', name:'Spawn Shield', baseCost:540, costMult:1.8, maxLevel:5, desc:'+0.3s invulnerability after hit per level'}
+  {key:'defense',     name:'Defense Plating',  baseCost:240, costMult:1.5, maxLevel:5, desc:'-5% damage taken per level'},
+  {key:'speed',       name:'Player Speed',     baseCost:250, costMult:1.5, maxLevel:5, desc:'+6% movement speed per level'},
+  {key:'damage',      name:'Damage Boost',     baseCost:360, costMult:1.6, maxLevel:5, desc:'+8% weapon damage per level'},
+  {key:'fireRate',    name:'Fire Rate',        baseCost:300, costMult:1.6, maxLevel:5, desc:'+6% fire rate per level'},
+  {key:'magSize',     name:'Mag Size',         baseCost:270, costMult:1.5, maxLevel:5, desc:'+10% magazine size per level'},
+  {key:'reloadSpeed', name:'Reload Speed',     baseCost:240, costMult:1.5, maxLevel:5, desc:'-8% reload time per level'},
+  {key:'headshot',    name:'Headshot Bonus',   baseCost:450, costMult:1.7, maxLevel:5, desc:'+0.4x headshot damage per level (base 2x)'},
+  {key:'critChance',  name:'Crit Chance',      baseCost:390, costMult:1.6, maxLevel:5, desc:'+5% chance per level to deal 2x damage'},
+  {key:'maxHealth',   name:'Max Health',       baseCost:300, costMult:1.5, maxLevel:5, desc:'+15 max HP per level'},
+  {key:'regen',       name:'Regen',            baseCost:270, costMult:1.5, maxLevel:5, desc:'+2 HP/s regen per level (base 10)'},
+  {key:'armor',       name:'Armor',            baseCost:330, costMult:1.6, maxLevel:5, desc:'-1.5 damage from every hit per level'},
+  {key:'staminaPool', name:'Stamina Pool',     baseCost:240, costMult:1.5, maxLevel:5, desc:'+15 max stamina per level'},
+  {key:'staminaRegen',name:'Stamina Regen',    baseCost:210, costMult:1.5, maxLevel:5, desc:'+4 stamina/s regen per level (base 15)'},
+  {key:'pointMult',   name:'Point Multiplier', baseCost:420, costMult:1.6, maxLevel:5, desc:'+10% points per kill per level'},
+  {key:'discount',    name:'Workbench Discount', baseCost:600, costMult:1.8, maxLevel:5, desc:'-6% upgrade cost per level'},
+  {key:'startAmmo',   name:'Ammo Cache',       baseCost:300, costMult:1.5, maxLevel:5, desc:'+1 spare magazine for every gun at the start of each wave, per level'},
+  {key:'zombieSlow',  name:'Zombie Slow',      baseCost:390, costMult:1.6, maxLevel:5, desc:'-4% zombie speed per level'},
+  {key:'grenade',     name:'Bloodlust',        baseCost:480, costMult:1.7, maxLevel:5, desc:'+2 HP for every kill, per level'},
+  {key:'medkit',      name:'Field Medic',      baseCost:450, costMult:1.7, maxLevel:5, desc:'Heal 10% of max HP at the start of each wave, per level'},
+  {key:'spawnShield', name:'Hit Shield',       baseCost:540, costMult:1.8, maxLevel:5, desc:'After a hit, take 50% less damage for 0.4s per level'}
 ];
-const statUpgrades = {defense:0, speed:0, damage:0, fireRate:0, magSize:0, reloadSpeed:0, headshot:0, critChance:0, maxHealth:0, regen:0, armor:0, staminaPool:0, staminaRegen:0, pointMult:0, discount:0, startAmmo:0, zombieSlow:0, grenade:0, medkit:0, spawnShield:0};
+const statUpgrades = {};
+WB_STAT_UPGRADES.forEach(d => statUpgrades[d.key] = 0);
 function getUpgradeCost(def, level){
-  let cost = Math.floor(def.baseCost * Math.pow(def.costMult, level));
-  const disc = statUpgrades.discount * 0.10;
-  cost = Math.floor(cost * (1 - disc));
+  const cost = Math.floor(def.baseCost * Math.pow(def.costMult, level) * (1 - statUpgrades.discount * 0.06));
   return Math.max(1, cost);
 }
-// NOTE: every per-level effect below is nerfed ~40% (e.g. 0.10 -> 0.06, 0.15 -> 0.09, 2 -> 1, 0.12 -> 0.07, 20 -> 12, 4 -> 2.4, 3 -> 1.8, 5 -> 3, 0.20 -> 0.12).
-function getDefenseReduction(){ return statUpgrades.defense * 0.036; }
-function getSpeedMultiplier(){ return 1 + statUpgrades.speed * 0.08; }
-function getDamageMultiplier(){ return 1 + statUpgrades.damage * 0.054; }
-function getFireRateMultiplier(){ return 1 + statUpgrades.fireRate * 0.0432; }
-function getMagSizeBonus(){ return statUpgrades.magSize * 0.6; }
-function getReloadSpeedMultiplier(){ return Math.max(0.2, 1 - statUpgrades.reloadSpeed * 0.0432); }
-function getHeadshotMultiplier(){ return 2 + statUpgrades.headshot * 0.36; }
-function getCritChance(){ return statUpgrades.critChance * 0.0288; }
-function getMaxHealth(){ return 100 + statUpgrades.maxHealth * 7.2; }
-function getRegenRate(){ return 10 + statUpgrades.regen * 1.44; }
-function getArmorReduction(){ return statUpgrades.armor * 1.08; }
-function getMaxStamina(){ return 100 + statUpgrades.staminaPool * 7.2; }
-function getStaminaRegenRate(){ return 15 + statUpgrades.staminaRegen * 1.8; }
-function getPointMultiplier(){ return 1 + statUpgrades.pointMult * 0.072; }
+function getDefenseReduction(){ return statUpgrades.defense * 0.05; }
+function getSpeedMultiplier(){ return 1 + statUpgrades.speed * 0.06; }
+function getDamageMultiplier(){ return 1 + statUpgrades.damage * 0.08; }
+function getFireRateMultiplier(){ return 1 + statUpgrades.fireRate * 0.06; }
+function getMagSizeBonus(){ return statUpgrades.magSize * 0.10; }       // fraction of the base magazine
+function getReloadSpeedMultiplier(){ return 1 - statUpgrades.reloadSpeed * 0.08; }
+function getHeadshotMultiplier(){ return 2 + statUpgrades.headshot * 0.4; }
+function getCritChance(){ return statUpgrades.critChance * 0.05; }
+function getMaxHealth(){ return 100 + statUpgrades.maxHealth * 15; }
+function getRegenRate(){ return 10 + statUpgrades.regen * 2; }
+function getArmorReduction(){ return statUpgrades.armor * 1.5; }
+function getMaxStamina(){ return 100 + statUpgrades.staminaPool * 15; }
+function getStaminaRegenRate(){ return 15 + statUpgrades.staminaRegen * 4; }
+function getPointMultiplier(){ return 1 + statUpgrades.pointMult * 0.10; }
+function getZombieSlowMultiplier(){ return 1 - statUpgrades.zombieSlow * 0.04; }
+function getKillHeal(){ return statUpgrades.grenade * 2; }
+function getWaveHeal(){ return statUpgrades.medkit * 0.10; }
+function getSpawnShieldDuration(){ return statUpgrades.spawnShield * 0.4; }
+function getStartAmmoBonus(){ return statUpgrades.startAmmo; }
 
-function getZombieSlowMultiplier(){ return Math.max(0.2, 1 - statUpgrades.zombieSlow * 0.036); }
-function getGrenadeCount(){ return statUpgrades.grenade * 0.6; }
-function getMedkitCount(){ return statUpgrades.medkit * 0.6; }
-function getSpawnShieldDuration(){ return statUpgrades.spawnShield * 0.3; }
-function getStartAmmoBonus(){ return statUpgrades.startAmmo * 0.6; }
 function weaponIcon(w){
-  const icons = {
-    pistol:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M3 8h13v3H9l-1 6H5l1-6H3z"/></svg>',
-    smg:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M2 9h16v3H8l-1 5H5l1-5H2z"/></svg>',
-    shotgun:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M1 8h20v3H7l-1 6H4l1-6H1z"/></svg>',
-    rifle:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M1 9h21v2H8l-1 5H5l1-5H1z"/></svg>',
-    doubleShotgun:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M1 7h20v2H7l-1 6H4l1-6H1zM1 11h20v2H7l-1 6H4l1-6H1z"/></svg>',
-    uzi:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M4 8h12v3H9l-1 6H6l1-6H4z"/></svg>',
-    m4a1:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M1 9h21v2H8l-1 5H5l1-5H1z"/></svg>',
-    awp:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M1 10h21v2H8l-1 5H5l1-5H1z"/><rect x="9" y="6" width="6" height="3" rx="1"/></svg>',
-    deagle:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M3 7h14v4H9l-1 7H5l1-7H3z"/></svg>',
-    minigun:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M2 8h18v2H8l-1 5H5l1-5H2zM2 11h18v2H8l-1 5H5l1-5H2z"/></svg>',
-    rpg:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none"><path d="M2 9h19v3H8l-1 5H5l1-5H2z"/><path d="M21 9l2 1.5L21 12z"/></svg>'
+  const paths = {
+    pistol:'<path d="M3 8h13v3H9l-1 6H5l1-6H3z"/>',
+    smg:'<path d="M2 9h16v3H8l-1 5H5l1-5H2z"/>',
+    shotgun:'<path d="M1 8h20v3H7l-1 6H4l1-6H1z"/>',
+    rifle:'<path d="M1 9h21v2H8l-1 5H5l1-5H1z"/>',
+    doubleShotgun:'<path d="M1 7h20v2H7l-1 6H4l1-6H1zM1 11h20v2H7l-1 6H4l1-6H1z"/>',
+    uzi:'<path d="M4 8h12v3H9l-1 6H6l1-6H4z"/>',
+    m4a1:'<path d="M1 9h21v2H8l-1 5H5l1-5H1z"/>',
+    awp:'<path d="M1 10h21v2H8l-1 5H5l1-5H1z"/><rect x="9" y="6" width="6" height="3" rx="1"/>',
+    deagle:'<path d="M3 7h14v4H9l-1 7H5l1-7H3z"/>',
+    minigun:'<path d="M2 8h18v2H8l-1 5H5l1-5H2zM2 11h18v2H8l-1 5H5l1-5H2z"/>',
+    rpg:'<path d="M2 9h19v3H8l-1 5H5l1-5H2z"/><path d="M21 9l2 1.5L21 12z"/>'
   };
-  return icons[w] || '';
-}
-function wbToggleMenu(){
-  if(!state.running) return;
-  if(wbMenuOpen){ wbCloseMenu(); }
-  else if(wbNear){ wbOpenMenu(); }
+  return paths[w] ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align:-2px;margin-right:6px;flex:none">'+paths[w]+'</svg>' : '';
 }
 function wbOpenMenu(){
-  // Reset the gamepad/keyboard nav cursor to clear stale state.
-  // The actual build/apply happens at the END of this function, after the DOM is ready.
-  wbNavReset();
+  if(!state.running && !wbMenuOpen) return;
+  const firstOpen = !wbMenuOpen;
   wbMenuOpen = true;
   state.running = false;
-  if(document.pointerLockElement === canvas) document.exitPointerLock();
+  mouseDown = false;
+  releasePointer();
+  wbRender();
+  document.getElementById('wbMenu').classList.remove('hidden');
+  document.getElementById('wbHint').classList.remove('show');
+  // controller / keyboard cursor: start at the top on open, stay put after a purchase
+  menuNav.open(document.getElementById('wbMenu'), {
+    selector: '.wb-row, .wb-upgrade-btn, .wb-tab, .wb-pin-btn, .wb-dev-btn, #wbCloseBtn',
+    keepIndex: !firstOpen,
+    onBack: wbCloseMenu
+  });
+}
+function wbCloseMenu(){
+  if(!wbMenuOpen) return;
+  wbMenuOpen = false;
+  state.running = true;
+  document.getElementById('wbMenu').classList.add('hidden');
+  menuNav.close();
+  wbNear = false; // re-show the "open workbench" hint
+  hudDirty = true;
+  if(lastInput === 'kbm' && !isTouch) canvas.requestPointerLock && canvas.requestPointerLock();
+}
+// Build the menu contents from the current state (called on open and after every purchase)
+function wbRender(){
+  const menu = document.getElementById('wbMenu');
   const w = activeWeapon;
-  const att = wbGet(w);
-  const cap = MAGS[w];
-  
-  // Weapon purchase rows
-  const WEAPON_PRICES = {
-    pistol: 0, // free, always owned
-    smg: 450,
-    shotgun: 600,
-    rifle: 750,
-    uzi: 540,
-    m4a1: 900,
-    awp: 1200,
-    deagle: 660,
-    minigun: 1500,
-    rpg: 1050,
-    doubleShotgun: 840
-  };
-  
   let weaponRowsHTML = '';
-  const allWeapons = ['smg','shotgun','rifle','uzi','m4a1','awp','deagle','minigun','rpg','doubleShotgun'];
-  const AMMO_COST = 150; // Cost for a full magazine of ammo (doubled)
-  // Cost to install ALL missing attachments on one weapon at once (flat, fair price)
-  const UPGRADE_COST = 750; // doubled
-  for(const w of allWeapons){
-    const owned = isOwned(w);
-    const cost = WEAPON_PRICES[w] || 200;
-    const canBuy = !owned && state.points >= cost;
-    const cls = owned ? 'wb-row owned' : (canBuy ? 'wb-row avail' : 'wb-row poor');
-    let right;
+  for(const key of WEAPON_ORDER){
+    if(key === 'pistol') continue;
+    const W = WEAPONS[key];
+    const owned = isOwned(key);
+    let cls, right, desc;
     if(owned){
-      const canBuyAmmo = state.points >= AMMO_COST;
-      right = '<span class="wb-cost" style="color:var(--accent)">AMMO: '+AMMO_COST+' pts</span>';
-    } else {
-      right = (canBuy ? '<span class="wb-cost">'+cost+' pts</span>' : '<span class="wb-cost">Need '+(cost-state.points)+' more pts</span>');
-    }
-    const wname = {smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',rpg:'RPG-7',doubleShotgun:'Double Shotgun'}[w] || w;
-    const desc = owned ? 'Buy a full magazine of ammo' : 'Purchase this weapon';
-    // Determine upgrade state for owned weapons: how many attachments are still missing
-    let upgradeBtn = '';
-    if(owned){
-      const att = wbGet(w);
-      const missing = WB_ATTACH_DEFS.filter(d=>!att[d.key]);
+      const ac = ammoCost(key);
+      const full = reserves[key] >= W.reserve;
+      cls = 'wb-row owned' + (full || state.points < ac ? ' poor' : '');
+      right = '<span class="wb-cost">'+(full ? 'AMMO FULL' : 'REFILL AMMO: '+ac+' pts')+'</span>';
+      desc = full ? 'Reserve ammo is full' : 'Refill reserve ammo ('+Math.floor(reserves[key])+' / '+W.reserve+')';
+      const missing = WB_ATTACH_DEFS.filter(d=>!wbGet(key)[d.key]);
       if(missing.length === 0){
-        upgradeBtn = '<button class="wb-upgrade-btn maxed" disabled>MAXED ✓</button>';
+        right += '<button class="wb-upgrade-btn maxed" disabled>ATTACHMENTS MAXED ✓</button>';
       } else {
-        const canUpg = state.points >= UPGRADE_COST;
-        upgradeBtn = '<button class="wb-upgrade-btn '+(canUpg?'':'locked')+'" data-upgrade="'+w+'" '+(canUpg?'':'disabled')+'>'+(canUpg?('UPGRADE ALL: '+UPGRADE_COST+' pts'):('Need '+(UPGRADE_COST-state.points)+' more'))+'</button>';
+        const canUpg = state.points >= UPGRADE_ALL_COST;
+        right += '<button class="wb-upgrade-btn '+(canUpg?'':'locked')+'" data-upgrade="'+key+'">'+(canUpg?('UPGRADE ALL: '+UPGRADE_ALL_COST+' pts'):('Upgrade all: need '+(UPGRADE_ALL_COST-state.points)+' more'))+'</button>';
       }
+    } else {
+      const canBuy = state.points >= W.price;
+      cls = canBuy ? 'wb-row avail' : 'wb-row poor';
+      right = canBuy ? '<span class="wb-cost">'+W.price+' pts</span>' : '<span class="wb-cost">Need '+(W.price-state.points)+' more pts</span>';
+      desc = W.auto ? 'Automatic · '+W.dmg+' dmg · '+W.rate+'/s' : (key==='rpg' ? 'Rocket launcher · splash damage' : (W.pellets>1 ? W.pellets+' pellets × '+W.dmg+' dmg' : W.dmg+' dmg · semi-auto'));
     }
-    weaponRowsHTML += '<div class="'+cls+'" data-weapon="'+w+'"><div class="wb-name" style="display:flex;align-items:center">'+weaponIcon(w)+wname+'</div><div class="wb-desc">'+desc+'</div><div class="wb-right" style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">'+right+upgradeBtn+'</div></div>';
+    weaponRowsHTML += '<div class="'+cls+'" data-weapon="'+key+'"><div class="wb-name" style="display:flex;align-items:center">'+weaponIcon(key)+W.name+'</div><div class="wb-desc">'+desc+'</div><div class="wb-right" style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">'+right+'</div></div>';
   }
-  
-  // Stat upgrade rows grouped by category
+
   const categories = [
     {name:'COMBAT', keys:['damage','fireRate','magSize','reloadSpeed','headshot','critChance']},
-    {name:'MOVEMENT', keys:['speed']},
-    {name:'SURVIVAL', keys:['maxHealth','regen','armor','staminaPool','staminaRegen']},
-    {name:'ECONOMY / META', keys:['pointMult','discount','startAmmo']},
-    {name:'WILDCARD', keys:['zombieSlow','grenade','medkit','spawnShield']}
+    {name:'MOVEMENT', keys:['speed','staminaPool','staminaRegen']},
+    {name:'SURVIVAL', keys:['maxHealth','regen','armor','defense','spawnShield','grenade','medkit']},
+    {name:'ECONOMY / META', keys:['pointMult','discount','startAmmo','zombieSlow']}
   ];
-  
   let statRowsHTML = '';
   for(const cat of categories){
     let catRows = '';
     for(const key of cat.keys){
       const def = WB_STAT_UPGRADES.find(d=>d.key===key);
-      if(!def) continue;
-      const level = statUpgrades[def.key];
+      const level = statUpgrades[key];
       const maxed = level >= def.maxLevel;
       const cost = maxed ? 0 : getUpgradeCost(def, level);
       const canBuy = !maxed && state.points >= cost;
       const cls = maxed ? 'wb-row owned' : (canBuy ? 'wb-row avail' : 'wb-row poor');
       const right = maxed ? '<span class="wb-check">MAXED ✓</span>' : (canBuy ? '<span class="wb-cost">'+cost+' pts</span>' : '<span class="wb-cost">Need '+(cost-state.points)+' more pts</span>');
-      const levelText = 'Lv.' + level + '/' + def.maxLevel;
-      catRows += '<div class="'+cls+'" data-statkey="'+def.key+'"><div class="wb-name">'+def.name+' <span style="color:var(--dim);font-size:11px">'+levelText+'</span></div><div class="wb-desc">'+def.desc+'</div><div class="wb-right">'+right+'</div></div>';
+      catRows += '<div class="'+cls+'" data-statkey="'+key+'"><div class="wb-name">'+def.name+' <span style="color:var(--dim);font-size:11px">Lv.'+level+'/'+def.maxLevel+'</span></div><div class="wb-desc">'+def.desc+'</div><div class="wb-right">'+right+'</div></div>';
     }
-    statRowsHTML += '<div style="margin-top:clamp(8px,1.5vw,12px);padding-top:clamp(8px,1.5vw,12px);border-top:1px solid var(--line)"><div class="wb-name" style="margin-bottom:clamp(4px,1vw,8px);color:var(--accent)">'+cat.name+'</div>' + catRows + '</div>';
+    statRowsHTML += '<div class="wb-section"><div class="wb-name wb-sec-title">'+cat.name+'</div>' + catRows + '</div>';
   }
-  
-  const menu = document.getElementById('wbMenu');
-  menu.querySelector('.wb-weapon').textContent = w.charAt(0).toUpperCase()+w.slice(1);
-  menu.querySelector('.wb-mag').textContent = 'Mag: ' + (att.extMag ? Math.ceil(cap*1.3) : cap) + ' rounds';
+
+  menu.querySelector('.wb-weapon').textContent = weaponName(w);
+  menu.querySelector('.wb-mag').textContent = 'Mag: ' + magCap(w) + ' rounds · Reserve: ' + Math.floor(reserves[w]);
   menu.querySelector('.wb-pts').textContent = 'Points: ' + state.points;
-  menu.querySelector('.wb-rows').innerHTML = '<div style="margin-top:clamp(8px,1.5vw,12px);padding-top:clamp(8px,1.5vw,12px);border-top:1px solid var(--line);width:100%"><div class="wb-name" style="margin-bottom:clamp(4px,1vw,8px);color:var(--accent)">WEAPONS</div><div class="wb-weapon-grid" style="width:100%">' + weaponRowsHTML + '</div></div>' + statRowsHTML;
-  // Ensure all weapon rows have proper event listeners
-  menu.querySelectorAll('.wb-row[data-weapon]').forEach(r=>{
-    // Add direct click handler to upgrade buttons so gamepad/keyboard nav works
-    const upgBtn = r.querySelector('.wb-upgrade-btn');
-    if(upgBtn && !upgBtn._directHandler){
-      upgBtn._directHandler = true;
-      upgBtn.addEventListener('click', (ev)=>{
-        ev.stopPropagation();
-        const uw = upgBtn.dataset.upgrade;
-        if(!uw) return;
-        const UPGRADE_COST = 750;
-        const att = wbGet(uw);
-        const missing = WB_ATTACH_DEFS.filter(d=>!att[d.key]);
-        if(missing.length === 0) return;
-        if(state.points < UPGRADE_COST) return;
-        state.points -= UPGRADE_COST;
-        for(const d of WB_ATTACH_DEFS){
-          if(!att[d.key]){
-            att[d.key] = true;
-            if(d.key==='extMag'){ mags[uw] = Math.floor(MAGS[uw]*1.5); }
-          }
-        }
-        ensureAudio();
-        if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(900,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.10); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.11); }
-        const wnames = {smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',rpg:'RPG-7',doubleShotgun:'Double Shotgun'};
-        showToast('Upgraded ' + (wnames[uw] || uw) + ' with all attachments!', 2200);
-        updateRedDot();
-        updateHUD();
-        wbOpenMenu(); // refresh
-      });
-    }
-  });
-  menu.querySelectorAll('.wb-row[data-weapon]').forEach(r=>{
-    r.addEventListener('click', (ev)=>{
-      // If the click was on the UPGRADE button, handle it separately
-      const upgBtn = ev.target.closest('.wb-upgrade-btn');
-      if(upgBtn){
-        const uw = upgBtn.dataset.upgrade;
-        if(!uw) return;
-        const UPGRADE_COST = 750;
-        const att = wbGet(uw);
-        const missing = WB_ATTACH_DEFS.filter(d=>!att[d.key]);
-        if(missing.length === 0) return;
-        if(state.points < UPGRADE_COST) return;
-        state.points -= UPGRADE_COST;
-        // Install every missing attachment at once
-        for(const d of WB_ATTACH_DEFS){
-          if(!att[d.key]){
-            att[d.key] = true;
-            if(d.key==='extMag'){ mags[uw] = Math.floor(MAGS[uw]*1.5); }
-          }
-        }
-        ensureAudio();
-        if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(900,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.10); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.11); }
-        const wnames = {smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',rpg:'RPG-7',doubleShotgun:'Double Shotgun'};
-        showToast('Upgraded ' + (wnames[uw] || uw) + ' with all attachments!', 2200);
-        updateRedDot();
-        updateHUD();
-        wbOpenMenu(); // refresh
-        return;
-      }
-      const weaponKey = r.dataset.weapon;
-      const WEAPON_PRICES = {smg:450,shotgun:600,rifle:750,uzi:540,m4a1:900,awp:1200,deagle:660,minigun:1500,rpg:1050,doubleShotgun:840};
-      const AMMO_COST = 150;
-      if(isOwned(weaponKey)){
-        // Buy ammo for owned weapon
-        if(state.points < AMMO_COST) return;
-        state.points -= AMMO_COST;
-        const cap = Math.floor((wbGet(weaponKey).extMag ? Math.ceil(MAGS[weaponKey]*1.5) : MAGS[weaponKey]) + getMagSizeBonus());
-        reserves[weaponKey] = Math.floor(Math.max(0, reserves[weaponKey] + cap)); // Add one full magazine to reserve
-        ensureAudio();
-        if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(800,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-        const wnames = {smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',rpg:'RPG-7',doubleShotgun:'Double Shotgun'};
-        showToast('Bought ' + cap + ' rounds for ' + (wnames[weaponKey] || weaponKey), 2000);
-        wbOpenMenu(); // refresh
-        updateHUD();
-        return;
-      }
-      // Buy new weapon
-      const cost = WEAPON_PRICES[weaponKey] || 200;
-      if(state.points < cost) return;
-      state.points -= cost;
-      addWeapon(weaponKey);
-      ensureAudio();
-      if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(600,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-      wbOpenMenu(); // refresh
-      updateHUD();
-    });
-  });
-  
-  // Dev Menu tab and panel - create ONCE and persist across menu opens
-  if(!window._devMenuState) window._devMenuState = { unlocked: false, pinInput: '' };
-  const devState = window._devMenuState;
-  
-  // Only create the dev menu DOM if it doesn't already exist
-  if(!document.getElementById('devTab')){
-    // Clear any previous dev action queue to prevent stacking
-    if(window._devActionQueue) window._devActionQueue.length = 0;
-    let devTabHTML = '<div class="wb-tabs"><button class="wb-tab ' + (devState.unlocked ? 'unlocked' : 'locked') + '" id="devTab"><span class="lock-ico">' + (devState.unlocked ? '🔓' : '🔒') + '</span><span style="font-size:9px;background:var(--accent);color:#000;padding:1px 4px;border-radius:3px;margin-left:4px;font-weight:800">DEV</span>Dev Menu</button></div>';
-    let devPanelHTML = '<div class="wb-panel" id="devPanel" style="display:none"><div class="wb-pin" id="pinPad" style="display:none"><div class="wb-pin-display" id="pinDisplay"></div><div class="wb-pin-grid"><button class="wb-pin-btn" data-pin="1">1</button><button class="wb-pin-btn" data-pin="2">2</button><button class="wb-pin-btn" data-pin="3">3</button><button class="wb-pin-btn" data-pin="4">4</button><button class="wb-pin-btn" data-pin="5">5</button><button class="wb-pin-btn" data-pin="6">6</button><button class="wb-pin-btn" data-pin="7">7</button><button class="wb-pin-btn" data-pin="8">8</button><button class="wb-pin-btn" data-pin="9">9</button><button class="wb-pin-btn" data-pin="back">⌫</button><button class="wb-pin-btn" data-pin="0">0</button><button class="wb-pin-btn" data-pin="submit">OK</button></div><div class="wb-pin-msg" id="pinMsg"></div></div><div class="wb-dev-grid" id="devBtns" style="display:none"><button class="wb-dev-btn" data-dev="allWeapons">Give All Weapons</button><button class="wb-dev-btn" data-dev="pistol">Give Pistol</button><button class="wb-dev-btn" data-dev="smg">Give SMG</button><button class="wb-dev-btn" data-dev="m4a1">Give M4</button><button class="wb-dev-btn" data-dev="awp">Give Sniper</button><button class="wb-dev-btn" data-dev="rpg">Give RPG-7</button><button class="wb-dev-btn" data-dev="maxAmmo">Max Ammo</button><button class="wb-dev-btn" data-dev="fullHealth">Full Health</button><button class="wb-dev-btn" data-dev="spawn5">Spawn 5 Enemies</button><button class="wb-dev-btn" data-dev="spawnBoss">Spawn Boss</button><button class="wb-dev-btn" data-dev="nextWave">Start Next Wave</button><button class="wb-dev-btn" data-dev="give1000">Give 1000 Credits</button><button class="wb-dev-btn" data-dev="resetWave">Reset Wave</button><button class="wb-dev-btn" data-dev="teleportWB">Teleport to Workbench</button><button class="wb-dev-btn danger" data-dev="resetDev">Reset Dev</button><button class="wb-dev-btn" data-dev="godMode">God Mode Toggle</button></div><div class="wb-dev-msg" id="devMsg"></div></div>';
-    
-    // Insert dev tab and panel before the close button (only on first creation)
-    const closeBtn = menu.querySelector('.wb-close');
-    if(closeBtn){
-      closeBtn.insertAdjacentHTML('beforebegin', devTabHTML + devPanelHTML);
-    }
-  }
-  
-  // Dev Menu logic
-  const devTab = document.getElementById('devTab');
-  const pinPad = document.getElementById('pinPad');
-  const pinDisplay = document.getElementById('pinDisplay');
-  const pinMsg = document.getElementById('pinMsg');
-  const devBtns = document.getElementById('devBtns');
-  const devMsg = document.getElementById('devMsg');
-  
-  // Attach event listeners ONLY ONCE (guard against duplicate listeners)
-  if(!devTab._listenersAttached){
-    devTab._listenersAttached = true;
-    
-    devTab.addEventListener('click', ()=>{
-      devPanel.style.display = 'block';
-      if(!devState.unlocked){
-        pinPad.style.display = 'block';
-        devBtns.style.display = 'none';
-        devState.pinInput = '';
-        pinDisplay.textContent = '';
-        pinMsg.textContent = '';
-        pinMsg.className = 'wb-pin-msg';
-      } else {
-        pinPad.style.display = 'none';
-        devBtns.style.display = 'grid';
-      }
-    });
-    
-    document.querySelectorAll('.wb-pin-btn').forEach(btn=>{
-      btn.addEventListener('click', ()=>{
-        const val = btn.dataset.pin;
-        if(val === 'back'){
-          devState.pinInput = devState.pinInput.slice(0, -1);
-          pinDisplay.textContent = devState.pinInput;
-        } else if(val === 'submit'){
-          if(devState.pinInput === '1234'){
-            devState.unlocked = true;
-            devTab.classList.add('unlocked');
-            devTab.querySelector('.lock-ico').textContent = '🔓';
-            pinPad.style.display = 'none';
-            devBtns.style.display = 'grid';
-            pinMsg.textContent = 'Unlocked!';
-            pinMsg.className = 'wb-pin-msg ok';
-            setTimeout(()=>{ pinMsg.textContent = ''; }, 1500);
-          } else {
-            pinPad.classList.add('shake');
-            setTimeout(()=>pinPad.classList.remove('shake'), 400);
-            pinMsg.textContent = 'Wrong PIN';
-            pinMsg.className = 'wb-pin-msg err';
-            devState.pinInput = '';
-            pinDisplay.textContent = '';
-          }
-        } else {
-          devState.pinInput += val;
-          pinDisplay.textContent = devState.pinInput;
-        }
-      });
-    });
-    
-    document.querySelectorAll('.wb-dev-btn').forEach(btn=>{
-      btn.addEventListener('click', ()=>{
-        // Guard: each action fires exactly once per click
-        if(btn._alreadyApplied) return;
-        btn._alreadyApplied = true;
-        
-        const action = btn.dataset.dev;
-        devMsg.textContent = '';
-        devMsg.className = 'wb-dev-msg';
-        
-        if(action === 'allWeapons'){
-          // Clear any existing weapons to prevent duplicates
-          ownedWeapons.length = 0;
-          ['pistol','smg','m4a1','awp','rpg'].forEach(w=>{
-            addWeapon(w);
-          });
-          devMsg.textContent = 'All weapons granted!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'pistol' || action === 'smg' || action === 'm4a1' || action === 'awp'){
-          // Check if already owned to prevent duplicates
-          if(!isOwned(action)){
-            addWeapon(action);
-          }
-          devMsg.textContent = action.toUpperCase() + ' granted!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'rpg'){
-          // Check if already owned to prevent duplicates
-          if(!isOwned('rpg')){
-            addWeapon('rpg');
-          }
-          // Ensure full mag and reasonable reserve (set, not add)
-          mags['rpg'] = 3;
-          reserves['rpg'] = Math.max(reserves['rpg'], 6);
-          // Switch to RPG immediately
-          switchWeapon('rpg');
-          devMsg.textContent = 'RPG-7 granted!';
-          devMsg.className = 'wb-dev-msg ok';
-          showToast('RPG-7 granted', 2000);
-        } else if(action === 'maxAmmo'){
-          ownedWeapons.forEach(w=>{
-            const cap = (wbGet(w).extMag ? Math.ceil(MAGS[w]*1.5) : MAGS[w]) + getMagSizeBonus();
-            mags[w] = cap;
-            reserves[w] = MAGS[w] * 10;
-          });
-          devMsg.textContent = 'Ammo maxed!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'fullHealth'){
-          state.health = getMaxHealth();
-          devMsg.textContent = 'Health restored!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'spawn5'){
-          for(let i=0;i<5;i++){
-            const angle = Math.random() * Math.PI * 2;
-            const dist = 15 + Math.random() * 10;
-            const x = Math.cos(angle) * dist;
-            const z = Math.sin(angle) * dist;
-            spawnZombie({x, z, type:'normal'});
-          }
-          devMsg.textContent = '5 enemies spawned!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'spawnBoss'){
-          if(!state.boss || !state.boss.alive){
-            spawnBoss(state.wave);
-            devMsg.textContent = 'Boss spawned!';
-            devMsg.className = 'wb-dev-msg ok';
-          } else {
-            devMsg.textContent = 'Boss already active';
-            devMsg.className = 'wb-dev-msg err';
-          }
-        } else if(action === 'nextWave'){
-          state.waveGap = 0;
-          startWave(state.wave + 1);
-          devMsg.textContent = 'Wave ' + (state.wave + 1) + ' started!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'give1000'){
-          state.points += 1000;
-          devMsg.textContent = '+1000 credits!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'resetWave'){
-          for(const z of zombies) scene.remove(z.group);
-          zombies.length = 0;
-          spawnQueue.length = 0;
-          if(state.boss) removeBoss();
-          state.waveGap = 3.0;
-          state.wave = Math.max(0, state.wave - 1);
-          devMsg.textContent = 'Wave reset!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'teleportWB'){
-          player.pos.set(0, 1.7, 0);
-          player.vel.set(0,0,0);
-          player.yaw = 0; player.pitch = 0;
-          camera.position.set(0, 1.7, 0);
-          devMsg.textContent = 'Teleported to workbench!';
-          devMsg.className = 'wb-dev-msg ok';
-        } else if(action === 'resetDev'){
-          devState.unlocked = false;
-          devTab.classList.remove('unlocked');
-          devTab.querySelector('.lock-ico').textContent = '🔒';
-          pinPad.style.display = 'block';
-          devBtns.style.display = 'none';
-          devState.pinInput = '';
-          pinDisplay.textContent = '';
-          pinMsg.textContent = 'Dev menu locked';
-          pinMsg.className = 'wb-pin-msg';
-        } else if(action === 'godMode'){
-          state.godMode = !state.godMode;
-          btn.classList.toggle('on', state.godMode);
-          devMsg.textContent = 'God Mode ' + (state.godMode ? 'ON' : 'OFF');
-          devMsg.className = 'wb-dev-msg ok';
-        }
-        
-        updateHUD();
-        
-        // Reset the guard so the button can be clicked again
-        setTimeout(()=>{ btn._alreadyApplied = false; }, 100);
-      });
-    });
-  }
-  
-  // Ensure dev menu panel is not re-appended on subsequent opens
-  const _devPanel = document.getElementById('devPanel');
-  if(_devPanel && _devPanel.parentNode !== menu){
-    menu.appendChild(_devPanel);
-  }
-  menu.querySelectorAll('.wb-row').forEach(r=>{
-    r.addEventListener('click', ()=>{
-      const key = r.dataset.key;
-      const statKey = r.dataset.statkey;
-      const weaponKey = r.dataset.weapon;
-      if(weaponKey){
-        const WEAPON_PRICES = {smg:450,shotgun:600,rifle:750,uzi:540,m4a1:900,awp:1200,deagle:660,minigun:1500,rpg:1050,doubleShotgun:840};
-        const AMMO_COST = 150;
-        if(isOwned(weaponKey)){
-          // Buy ammo for owned weapon
-          if(state.points < AMMO_COST) return;
-          state.points -= AMMO_COST;
-          const cap = Math.floor((wbGet(weaponKey).extMag ? Math.ceil(MAGS[weaponKey]*1.5) : MAGS[weaponKey]) + getMagSizeBonus());
-          reserves[weaponKey] = Math.floor(Math.max(0, reserves[weaponKey] + cap)); // Add one full magazine to reserve
-          ensureAudio();
-          if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(800,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-          const wnames = {smg:'SMG',shotgun:'Shotgun',rifle:'Rifle',uzi:'Uzi',m4a1:'M4A1',awp:'AWP',deagle:'Deagle',minigun:'Minigun',rpg:'RPG-7',doubleShotgun:'Double Shotgun'};
-          showToast('Bought ' + cap + ' rounds for ' + (wnames[weaponKey] || weaponKey), 2000);
-          wbOpenMenu(); // refresh
-          updateHUD();
-          return;
-        }
-        // Buy new weapon
-        const cost = WEAPON_PRICES[weaponKey] || 200;
-        if(state.points < cost) return;
-        state.points -= cost;
-        addWeapon(weaponKey);
-        ensureAudio();
-        if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(600,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-        wbOpenMenu(); // refresh
-        updateHUD();
-        return;
-      }
-      if(statKey){
-        // Stat upgrade purchase
-        const def = WB_STAT_UPGRADES.find(d=>d.key===statKey);
-        if(!def) return;
-        const level = statUpgrades[statKey];
-        if(level >= def.maxLevel) return;
-        const cost = getUpgradeCost(def, level);
-        if(state.points < cost) return;
-        state.points -= cost;
-        statUpgrades[statKey]++;
-        ensureAudio();
-        if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(500,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-        wbOpenMenu(); // refresh
-        updateHUD();
-        return;
-      }
-      const def = WB_ATTACH_DEFS.find(d=>d.key===key);
-      if(!def) return;
-      const a = wbGet(w);
-      if(a[key]) return;
-      if(state.points < def.cost) return;
-      state.points -= def.cost;
-      a[key] = true;
-      if(key==='extMag'){ mags[w] = Math.floor(MAGS[w]*1.5); }
-      ensureAudio();
-      // small click sound
-      if(audioCtx){ const t=now(); const o=audioCtx.createOscillator(); o.type='square'; o.frequency.setValueAtTime(400,t); const g=audioCtx.createGain(); g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t+0.09); }
-      wbOpenMenu(); // refresh
-      updateRedDot();
-      updateHUD();
-    });
-  });
-  menu.classList.remove('hidden');
-  
-  // Build and apply the gamepad/keyboard navigation cursor NOW that the DOM is fully rendered.
-  // This ensures wbNavEls contains the actual .wb-row, .wb-upgrade-btn, and #wbCloseBtn elements.
-  wbNavBuild();
-  wbNavApply();
-}
-function wbCloseMenu(){
-  wbMenuOpen = false;
-  state.running = true;
-  document.getElementById('wbMenu').classList.add('hidden');
-  wbNavReset();
-  updateHUD();
+  menu.querySelector('.wb-rows').innerHTML = '<div class="wb-section" style="width:100%"><div class="wb-name wb-sec-title">WEAPONS</div><div class="wb-weapon-grid">' + weaponRowsHTML + '</div></div>' + statRowsHTML;
+  wbEnsureDevMenu();
 }
 
-/* ============================ GAMEPAD WORKBENCH NAV ============================ */
-// Navigates the #wbMenu overlay with the gamepad while it is open.
-// Left stick / D-pad move a selection cursor; A activates; B/Start close.
-let wbNavIdx = -1;
-let wbNavEls = [];
-let wbNavLastMove = 0;
-let wbNavLastDir = 0;
-function wbNavReset(){
-  wbNavIdx = -1;
-  wbNavEls = [];
-  wbNavLastMove = 0;
-  wbNavLastDir = 0;
-  const menu = document.getElementById('wbMenu');
-  if(menu) menu.querySelectorAll('.wb-gp-sel').forEach(el=>el.classList.remove('wb-gp-sel'));
-}
-function wbNavBuild(){
-  const menu = document.getElementById('wbMenu');
-  if(!menu) return;
-  // Rebuild from the live DOM each time the menu opens so the list always
-  // matches the current rows (weapon rows + stat rows + upgrade buttons + close).
-  const rows = Array.prototype.slice.call(menu.querySelectorAll('.wb-row'));
-  const btns = Array.prototype.slice.call(menu.querySelectorAll('.wb-upgrade-btn'));
-  const close = menu.querySelector('#wbCloseBtn');
-  wbNavEls = rows.concat(btns);
-  if(close) wbNavEls.push(close);
-  if(wbNavIdx < 0) wbNavIdx = 0;
-  if(wbNavIdx >= wbNavEls.length) wbNavIdx = wbNavEls.length - 1;
-}
-function wbNavApply(){
-  const menu = document.getElementById('wbMenu');
-  if(!menu) return;
-  menu.querySelectorAll('.wb-gp-sel').forEach(el=>el.classList.remove('wb-gp-sel'));
-  if(wbNavIdx < 0 || wbNavIdx >= wbNavEls.length) return;
-  const el = wbNavEls[wbNavIdx];
-  if(!el) return;
-  el.classList.add('wb-gp-sel');
-  const scroller = menu.querySelector('.wb-rows') || menu.querySelector('.wb-card') || menu;
-  if(scroller && typeof el.scrollIntoView === 'function') el.scrollIntoView({block:'nearest'});
-}
-function wbNavMove(dir, dt){
+// One delegated click handler for everything inside the menu. (There used to be
+// three listeners per row, so buying a weapon also bought ammo straight after.)
+document.getElementById('wbMenu').addEventListener('click', (ev)=>{
   if(!wbMenuOpen) return;
-  if(!wbNavEls.length) wbNavBuild();
-  if(!wbNavEls.length) return;
-  const t = performance.now();
-  if(dir === wbNavLastDir){
-    if(t - wbNavLastMove < 120) return; // repeat delay
-  } else {
-    if(t - wbNavLastMove < 300) return; // first-move delay
-    wbNavLastDir = dir;
+  const upg = ev.target.closest('.wb-upgrade-btn');
+  if(upg){ wbBuyAllAttachments(upg.dataset.upgrade); return; }
+  const row = ev.target.closest('.wb-row');
+  if(!row) return;
+  if(row.dataset.weapon) wbBuyWeaponOrAmmo(row.dataset.weapon);
+  else if(row.dataset.statkey) wbBuyStat(row.dataset.statkey);
+});
+function wbDenied(){ playClick(140); if(typeof padRumble==='function') padRumble(0.15, 0, 80); }
+function wbBought(freq, msg){
+  playClick(freq);
+  if(msg) showToast(msg, 1800);
+  updateRedDot();
+  updateWeaponSlots();
+  hudDirty = true;
+  wbOpenMenu(); // re-render with the cursor kept in place
+}
+function wbBuyAllAttachments(w){
+  if(!w || !isOwned(w)) return;
+  const att = wbGet(w);
+  if(WB_ATTACH_DEFS.every(d=>att[d.key])) return;
+  if(state.points < UPGRADE_ALL_COST) return wbDenied();
+  state.points -= UPGRADE_ALL_COST;
+  WB_ATTACH_DEFS.forEach(d => att[d.key] = true);
+  mags[w] = magCap(w); // the extended magazine comes loaded
+  wbBought(900, 'Upgraded ' + weaponName(w) + ' with all attachments!');
+}
+function wbBuyWeaponOrAmmo(w){
+  const W = WEAPONS[w];
+  if(isOwned(w)){
+    const cost = ammoCost(w);
+    if(reserves[w] >= W.reserve) return wbDenied();
+    if(state.points < cost) return wbDenied();
+    state.points -= cost;
+    reserves[w] = W.reserve;
+    wbBought(800, W.name + ' ammo refilled');
+    return;
   }
-  wbNavLastMove = t;
-  wbNavIdx = Math.max(0, Math.min(wbNavEls.length - 1, wbNavIdx + dir));
-  wbNavApply();
+  if(state.points < W.price) return wbDenied();
+  state.points -= W.price;
+  addWeapon(w);
+  switchWeapon(w);
+  wbBought(600, 'Bought ' + W.name);
 }
-function wbNavActivate(){
-  if(!wbMenuOpen) return;
-  if(wbNavIdx < 0 || wbNavIdx >= wbNavEls.length) return;
-  const el = wbNavEls[wbNavIdx];
-  if(!el) return;
-  // Activate the selected row/button by clicking it — reuses all existing
-  // buy / upgrade / close logic. (A button = activate, not jump.)
-  if(typeof el.click === 'function') el.click();
+function wbBuyStat(key){
+  const def = WB_STAT_UPGRADES.find(d=>d.key===key);
+  const level = statUpgrades[key];
+  if(level >= def.maxLevel) return;
+  const cost = getUpgradeCost(def, level);
+  if(state.points < cost) return wbDenied();
+  state.points -= cost;
+  statUpgrades[key]++;
+  if(key === 'maxHealth') state.health += 15;     // the new max comes filled
+  if(key === 'staminaPool') state.stamina += 15;
+  wbBought(500, def.name + ' → Lv.' + statUpgrades[key]);
 }
-function wbNavClose(){
-  if(!wbMenuOpen) return;
-  wbCloseMenu();
+
+/* ---- Dev menu (PIN 1234): built once, kept across opens ---- */
+const devState = { unlocked:false, pin:'' };
+function wbEnsureDevMenu(){
+  const menu = document.getElementById('wbMenu');
+  if(document.getElementById('devTab')) return;
+  const devActions = [
+    ['allWeapons','Give All Weapons'],['maxAmmo','Max Ammo'],['fullHealth','Full Health'],['give1000','Give 1000 Points'],
+    ['spawn5','Spawn 5 Enemies'],['spawnBoss','Spawn Boss'],['nextWave','Start Next Wave'],['resetWave','Reset Wave'],
+    ['teleportWB','Teleport to Workbench'],['godMode','God Mode Toggle'],['resetDev','Lock Dev Menu']
+  ];
+  const pins = ['1','2','3','4','5','6','7','8','9','back','0','submit'];
+  const html =
+    '<div class="wb-tabs"><button class="wb-tab locked" id="devTab"><span class="lock-ico">🔒</span><span class="dev-badge">DEV</span>Dev Menu</button></div>' +
+    '<div class="wb-panel" id="devPanel" style="display:none">' +
+      '<div class="wb-pin" id="pinPad" style="display:none"><div class="wb-pin-display" id="pinDisplay"></div><div class="wb-pin-grid">' +
+      pins.map(p=>'<button class="wb-pin-btn" data-pin="'+p+'">'+(p==='back'?'⌫':p==='submit'?'OK':p)+'</button>').join('') +
+      '</div><div class="wb-pin-msg" id="pinMsg"></div></div>' +
+      '<div class="wb-dev-grid" id="devBtns" style="display:none">' +
+      devActions.map(a=>'<button class="wb-dev-btn'+(a[0]==='resetDev'?' danger':'')+'" data-dev="'+a[0]+'">'+a[1]+'</button>').join('') +
+      '</div><div class="wb-dev-msg" id="devMsg"></div>' +
+    '</div>';
+  menu.querySelector('.wb-close').insertAdjacentHTML('beforebegin', html);
+  const devTab = document.getElementById('devTab'), devPanel = document.getElementById('devPanel');
+  const pinPad = document.getElementById('pinPad'), pinDisplay = document.getElementById('pinDisplay');
+  const pinMsg = document.getElementById('pinMsg'), devBtns = document.getElementById('devBtns'), devMsg = document.getElementById('devMsg');
+  const showPanel = ()=>{
+    devPanel.style.display = 'block';
+    pinPad.style.display = devState.unlocked ? 'none' : 'block';
+    devBtns.style.display = devState.unlocked ? 'grid' : 'none';
+    menuNav.refresh();
+  };
+  devTab.addEventListener('click', ()=>{ devState.pin=''; pinDisplay.textContent=''; pinMsg.textContent=''; showPanel(); });
+  pinPad.addEventListener('click', (e)=>{
+    const btn = e.target.closest('.wb-pin-btn'); if(!btn) return;
+    const v = btn.dataset.pin;
+    if(v === 'back') devState.pin = devState.pin.slice(0,-1);
+    else if(v === 'submit'){
+      if(devState.pin === '1234'){
+        devState.unlocked = true;
+        devTab.classList.add('unlocked'); devTab.querySelector('.lock-ico').textContent = '🔓';
+        pinMsg.textContent = ''; showPanel();
+      } else {
+        pinPad.classList.add('shake'); setTimeout(()=>pinPad.classList.remove('shake'), 400);
+        pinMsg.textContent = 'Wrong PIN'; pinMsg.className = 'wb-pin-msg err';
+      }
+      devState.pin = '';
+    } else if(devState.pin.length < 8) devState.pin += v;
+    pinDisplay.textContent = devState.pin.replace(/./g,'•');
+  });
+  devBtns.addEventListener('click', (e)=>{
+    const btn = e.target.closest('.wb-dev-btn'); if(!btn) return;
+    const msg = devAction(btn.dataset.dev, btn);
+    devMsg.textContent = msg; devMsg.className = 'wb-dev-msg ok';
+    hudDirty = true;
+    if(btn.dataset.dev === 'resetDev'){ devTab.classList.remove('unlocked'); devTab.querySelector('.lock-ico').textContent = '🔒'; showPanel(); }
+  });
 }
+function devAction(action, btn){
+  switch(action){
+    case 'allWeapons': WEAPON_ORDER.forEach(addWeapon); return 'All weapons granted!';
+    case 'maxAmmo': ownedWeapons.forEach(w=>{ mags[w] = magCap(w); reserves[w] = WEAPONS[w].reserve; }); updateWeaponSlots(); return 'Ammo maxed!';
+    case 'fullHealth': state.health = getMaxHealth(); return 'Health restored!';
+    case 'give1000': state.points += 1000; return '+1000 points!';
+    case 'spawn5': for(let i=0;i<5;i++) spawnZombie({}); return '5 enemies spawned!';
+    case 'spawnBoss': if(state.boss && state.boss.alive) return 'Boss already active'; spawnBoss(Math.max(5, state.wave)); return 'Boss spawned!';
+    case 'nextWave': startWave(state.wave + 1); return 'Wave ' + state.wave + ' started!';
+    case 'resetWave':
+      for(const z of zombies.slice()) removeZombie(z);
+      spawnQueue.length = 0;
+      if(state.boss) removeBoss();
+      state.bossPending = false;
+      state.waveGap = 3.0;
+      state.wave = Math.max(0, state.wave - 1);
+      return 'Wave reset!';
+    case 'teleportWB': player.pos.set(WB.x, terrainHeight(WB.x, WB.z-2.5)+EYE, WB.z-2.5); player.vel.set(0,0,0); player.yaw = Math.PI; player.pitch = 0; return 'Teleported to workbench!';
+    case 'godMode': state.godMode = !state.godMode; btn.classList.toggle('on', state.godMode); return 'God Mode ' + (state.godMode ? 'ON' : 'OFF');
+    case 'resetDev': devState.unlocked = false; return 'Dev menu locked';
+  }
+  return '';
+}
+document.getElementById('wbCloseBtn').addEventListener('click', wbCloseMenu);
+
 function wbUpdateNear(){
-  const dx = player.pos.x - WB.x;
-  const dz = player.pos.z - WB.z;
-  const d = Math.hypot(dx,dz);
-  const near = d < 3.0;
-  if(near !== wbNear){
-    wbNear = near;
-    const hint = document.getElementById('wbHint');
-    if(near && state.running && !wbMenuOpen){
-      hint.textContent = '[E / B] Open Workbench';
-      hint.classList.add('show');
-    } else if(!near){
-      hint.classList.remove('show');
-    }
-  }
+  const near = Math.hypot(player.pos.x - WB.x, player.pos.z - WB.z) < 3.0;
+  if(near === wbNear) return;
+  wbNear = near;
+  const hint = document.getElementById('wbHint');
+  if(near && state.running && !wbMenuOpen){
+    hint.innerHTML = promptFor('workbench') + ' Open Workbench';
+    hint.classList.add('show');
+  } else hint.classList.remove('show');
+  if(typeof btnWorkbench !== 'undefined' && btnWorkbench) btnWorkbench.classList.toggle('near', near);
 }
-// Small sand bunkers
-const bunkerMat2 = new THREE.MeshLambertMaterial({map:texBarrel()});
-[[-21,-9],[9,-19.5],[21,16.5],[-15,20],[15,-20],[25,10],[-25,-10],[10,25],[40,20],[-40,20],[20,40],[-20,40],[40,-20],[-40,-20],[20,-40],[-20,-40]].forEach(p=>{
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.5,0.7,0.5,14), bunkerMat2);
-  m.position.set(p[0],0.25,p[1]);
-  scene.add(m);
-  addCollider(p[0],p[1],0.5,0.5,0.5);
-});
-// Doorway markers (subtle glow strips) at the four wall gaps
-const doorMat = new THREE.MeshLambertMaterial({color:0x111417, emissive:0x1a2a12, emissiveIntensity:1.5});
-[[0,-45,0.6,0.6],[0,45,0.6,0.6],[-45,0,0.6,0.6],[45,0,0.6,0.6]].forEach(d=>{
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(d[2],0.4), doorMat);
-  m.position.set(d[0],0.2,d[1]); m.rotation.x=-Math.PI/2; scene.add(m);
-});
